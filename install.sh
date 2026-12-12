@@ -11,19 +11,39 @@ case "${OSTYPE:-}" in
   msys*|cygwin*) binary="${binary}.exe" ;;
 esac
 build=true
-install_skill=false
+force=false
 
 while (( $# )); do
   case "$1" in
-    --install-skill) install_skill=true ;;
+    --force) force=true ;;
     --no-build) build=false ;;
     -h|--help)
-      printf 'Usage: ./install.sh [--no-build] [--install-skill]\nBuild and install the current checkout. --no-build reuses target/release.\nOverrides: PREFIX, BIN_DIR, SHARE_DIR. Default PREFIX: ~/.local.\n'
+      printf 'Usage: ./install.sh [--no-build] [--force]\nBuild and install the current checkout. --no-build reuses target/release.\n--force backs up and replaces a differing active skill.\nOverrides: PREFIX, BIN_DIR, SHARE_DIR, SKILLS_DIR. Default PREFIX: ~/.local.\n'
       exit 0 ;;
     *) printf 'Error: unknown install option: %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
 done
+
+source_skill="${script_dir}/skills/cargo-mcp/SKILL.md"
+skill_dir="${SKILLS_DIR:-$HOME/.agents/skills}/cargo-mcp"
+active_skill="${skill_dir}/SKILL.md"
+bundled_skill_dir="${share_dir}/skills/cargo-mcp"
+
+if [[ -L "${skill_dir}" || -L "${active_skill}" || ( -e "${active_skill}" && ! -f "${active_skill}" ) ]]; then
+  printf 'Refusing to replace an unsafe skill path: %s\n' "${active_skill}" >&2
+  exit 1
+fi
+
+if [[ -f "${active_skill}" ]] && ! cmp -s -- "${source_skill}" "${active_skill}"; then
+  if [[ "${force}" != true ]]; then
+    printf 'Skill differs at %s. Use --force to back up and replace it.\n' "${active_skill}" >&2
+    exit 1
+  fi
+  backup="$(mktemp "${active_skill}.bak.XXXXXX")"
+  cp -- "${active_skill}" "${backup}"
+  printf 'Backed up skill: %s\n' "${backup}"
+fi
 
 source_binary="${target_dir}/release/${binary}"
 if [[ "${build}" == true ]]; then
@@ -37,19 +57,19 @@ if [[ ! -x "${source_binary}" ]]; then
   exit 1
 fi
 
-skill_dir="${share_dir}/skills/cargo-mcp"
-if [[ "${install_skill}" == true ]]; then
-  skill_dir="${SKILLS_DIR:-$HOME/.agents/skills}/cargo-mcp"
-  if [[ -e "$skill_dir" || -L "$skill_dir" ]]; then
-    printf 'Refusing to overwrite %s\n' "$skill_dir" >&2
-    exit 1
-  fi
-fi
-mkdir -p -- "${bin_dir}" "${skill_dir}"
+mkdir -p -- "${bin_dir}" "${skill_dir}" "${bundled_skill_dir}"
 pending="$(mktemp "${bin_dir}/.${binary}.XXXXXX")"
-trap 'rm -f -- "${pending}"' EXIT
+pending_skill=''
+trap 'rm -f -- "${pending}"; if [[ -n "${pending_skill}" ]]; then rm -f -- "${pending_skill}"; fi' EXIT
 install -m 755 -- "${source_binary}" "${pending}"
 "${pending}" --help >/dev/null
-install -m 644 -- "${script_dir}/skills/cargo-mcp/SKILL.md" "${skill_dir}/SKILL.md"
+if ! cmp -s -- "${source_skill}" "${bundled_skill_dir}/SKILL.md"; then
+  install -m 644 -- "${source_skill}" "${bundled_skill_dir}/SKILL.md"
+fi
+if ! cmp -s -- "${source_skill}" "${active_skill}"; then
+  pending_skill="$(mktemp "${skill_dir}/.SKILL.md.XXXXXX")"
+  install -m 644 -- "${source_skill}" "${pending_skill}"
+  mv -f -- "${pending_skill}" "${active_skill}"
+fi
 mv -f -- "${pending}" "${bin_dir}/${binary}"
 printf 'Installed binary: %s\nInstalled skill: %s\n' "${bin_dir}/${binary}" "${skill_dir}/SKILL.md"

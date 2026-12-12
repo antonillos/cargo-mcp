@@ -10,7 +10,7 @@ Install current stable Rust and Cargo. To build and install this checkout with B
 ./install.sh
 ```
 
-The installer rebuilds the release binary using Cargo.lock and installs it under `~/.local/libexec/cargo-mcp`. It also copies the agent skill under `~/.local/share/cargo-mcp/skills`. Set `PREFIX`, `BIN_DIR`, or `SHARE_DIR` to override the destinations. Run `./install.sh --no-build` to reuse a binary already in `target/release`. Re-run `./install.sh` after source changes and restart the MCP client to pick up the replacement binary.
+The installer rebuilds the release binary using Cargo.lock and installs it under `~/.local/libexec/cargo-mcp`. It updates the bundled skill under `~/.local/share/cargo-mcp/skills` and installs the active skill under `~/.agents/skills` (override with `SKILLS_DIR`). An identical active skill is left unchanged. If it differs, use `./install.sh --force` to save a backup and replace it. Set `PREFIX`, `BIN_DIR`, or `SHARE_DIR` to override the destinations. Run `./install.sh --no-build` to reuse a binary already in `target/release`. Re-run `./install.sh` after source changes and restart the MCP client to pick up the replacement binary.
 
 Cargo also supports installing the executable directly:
 
@@ -32,14 +32,14 @@ Register the binary and install the agent skill with either command.
 ~/.local/libexec/cargo-mcp/cargo-mcp agent install opencode --root "$PWD"
 ```
 
-Registration is global with the alias `cargo-mcp-local`. Choose a fresh alias with `--name` if that name is already in use. Repeat `--root` for additional trusted projects. The installer preserves existing skill contents. Codex installs the skill under `~/.agents/skills`. OpenCode uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills`. Set `CARGO_MCP_SKILLS_DIR` to override the selected destination.
+Registration is global with the alias `cargo-mcp-local`. Choose a fresh alias with `--name` if that name is already in use. Repeat `--root` for additional trusted projects. An identical skill is left unchanged. Use `--force` to back up and replace a differing skill. Codex installs the skill under `~/.agents/skills`. OpenCode uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills`. Set `CARGO_MCP_SKILLS_DIR` to override the selected destination.
 
 - **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **OpenCode 2** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Start a session and call `cargo_capabilities` to verify the integration. On OpenCode 2.4.4, `opencode mcp list --standalone` can return an empty list during startup. Check again from a running session with `/mcps`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
 
 Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. If `cargo-mcp` is already registered, choose a distinct client alias and use the absolute executable path.
 
-Use `./install.sh --install-skill` to install directly into `~/.agents/skills` (override with `SKILLS_DIR`). Existing skill directories are protected. Unix distribution artifacts contain a tar.gz archive to preserve executable permissions.
+Unix distribution artifacts contain a tar.gz archive to preserve executable permissions.
 
 Install the [agent behavior skill](skills/cargo-mcp/SKILL.md) as `~/.agents/skills/cargo-mcp/SKILL.md` or `.agents/skills/cargo-mcp/SKILL.md` at the consuming project root. Both clients support these locations. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills) · [OpenCode skills documentation](https://opencode.ai/docs/skills/)
 

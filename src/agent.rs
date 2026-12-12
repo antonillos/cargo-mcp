@@ -22,6 +22,9 @@ pub enum Action {
         /// Registration name in the selected client.
         #[arg(long, default_value = "cargo-mcp-local")]
         name: String,
+        /// Back up and replace a differing installed skill.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -34,14 +37,20 @@ pub enum Client {
 impl Command {
     pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         let Self::Agent {
-            action: Action::Install { client, root, name },
+            action:
+                Action::Install {
+                    client,
+                    root,
+                    name,
+                    force,
+                },
         } = self;
         validate_name(&name)?;
         let roots = canonical_roots(root)?;
         let executable = std::env::current_exe()?.canonicalize()?;
         let skill = skill_destination(client)?;
         register(client, &name, executable, roots)?;
-        install_skill(&skill)?;
+        install_skill(&skill, force)?;
         println!("Skill available at {}", skill.display());
         Ok(())
     }
@@ -89,9 +98,9 @@ fn register(
     Ok(())
 }
 
-fn install_skill(skill: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+fn install_skill(skill: &std::path::Path, force: bool) -> Result<(), Box<dyn std::error::Error>> {
     create_skill_directory(skill)?;
-    write_skill(skill)
+    write_skill(skill, force)
 }
 
 fn create_skill_directory(skill: &std::path::Path) -> std::io::Result<()> {
@@ -101,23 +110,58 @@ fn create_skill_directory(skill: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)
 }
 
-fn write_skill(skill: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+fn write_skill(skill: &std::path::Path, force: bool) -> Result<(), Box<dyn std::error::Error>> {
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(skill)
     {
         Ok(mut file) => std::io::Write::write_all(&mut file, SKILL.as_bytes())?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => verify_skill(skill)?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            update_skill(skill, force)?
+        }
         Err(error) => return Err(error.into()),
     }
     Ok(())
 }
 
-fn verify_skill(skill: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    if std::fs::read_to_string(skill)? != SKILL {
-        return Err("MCP registered, but the existing skill differs and was preserved".into());
+fn update_skill(skill: &std::path::Path, force: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let previous = std::fs::read(skill)?;
+    if previous != SKILL.as_bytes() {
+        replace_skill(skill, &previous, force)?;
     }
+    Ok(())
+}
+
+fn replace_skill(
+    skill: &std::path::Path,
+    previous: &[u8],
+    force: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !force {
+        return Err(
+            "MCP registered, but the existing skill differs. Use --force to back up and replace it"
+                .into(),
+        );
+    }
+    let directory = skill.parent().ok_or("Missing skill directory")?;
+    back_up_skill(directory, previous)?;
+    let replacement = tempfile::NamedTempFile::new_in(directory)?;
+    std::fs::write(replacement.path(), SKILL)?;
+    replacement.persist(skill)?;
+    Ok(())
+}
+
+fn back_up_skill(
+    directory: &std::path::Path,
+    previous: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let backup = tempfile::Builder::new()
+        .prefix("SKILL.md.bak.")
+        .tempfile_in(directory)?;
+    std::fs::write(backup.path(), previous)?;
+    let (_, path) = backup.keep()?;
+    println!("Backed up skill: {}", path.display());
     Ok(())
 }
 

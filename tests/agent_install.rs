@@ -60,5 +60,30 @@ fn installer_registers_both_clients_and_preserves_a_custom_skill() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert_eq!(fs::read_to_string(skill).unwrap(), "custom skill");
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "custom skill");
+
+    let forced = Command::new(env!("CARGO_BIN_EXE_cargo-mcp"))
+        .args(["agent", "install", "codex", "--force", "--root"])
+        .arg(root)
+        .env("PATH", root)
+        .env("CARGO_MCP_SKILLS_DIR", &skills)
+        .output()
+        .unwrap();
+    assert!(forced.status.success(), "{forced:?}");
+    assert_eq!(
+        fs::read_to_string(&skill).unwrap(),
+        include_str!("../skills/cargo-mcp/SKILL.md")
+    );
+    let backups: Vec<_> = fs::read_dir(skill.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("SKILL.md.bak.")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), "custom skill");
 }
