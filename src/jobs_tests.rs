@@ -1,6 +1,25 @@
 use super::*;
 use std::fs;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn coverage_targets_are_private_and_removed_after_exit() {
+    async fn target() -> String {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let mut command = Command::new("printenv");
+        command
+            .arg("CARGO_LLVM_COV_TARGET_DIR")
+            .stdout(output.reopen().unwrap());
+        assert!(run_coverage(command).await.unwrap().success());
+        let path = fs::read_to_string(output.path()).unwrap();
+        assert!(std::path::Path::new(path.trim()).is_absolute());
+        assert!(!std::path::Path::new(path.trim()).exists());
+        path
+    }
+    let (a, b) = tokio::join!(target(), target());
+    assert_ne!(a, b);
+}
+
 #[tokio::test]
 async fn cancel_queued_and_running_checks_and_enforce_timeout() {
     let dir = tempfile::tempdir().unwrap();

@@ -610,7 +610,12 @@ impl Roots {
             command.arg("--target-dir").arg(resolved);
         }
         check.append_runner_args(operation, &mut command);
-        let out = crate::jobs::run(command).await.map_err(|e| e.to_string())?;
+        let out = if operation == Operation::Coverage {
+            crate::jobs::run_coverage(command).await
+        } else {
+            crate::jobs::run(command).await
+        }
+        .map_err(|e| e.to_string())?;
         let mut result = Self::stage_result(directory, operation, out).await?;
         check.add_format_failure_context(operation, &manifest, &mut result);
         Ok(result)
@@ -626,6 +631,9 @@ impl Roots {
                 std::fs::File::open(directory.join("stderr"))?,
                 !out.success(),
             )?;
+            if operation == Operation::Coverage && !out.success() {
+                add_llvm_hint(&directory, &mut result);
+            }
             crate::testing::summarize(operation, &directory, &mut result)?;
             Ok::<_, std::io::Error>(result)
         })
@@ -681,6 +689,33 @@ impl Roots {
             stages.push(summary);
         }
         Ok(json!({"status":if passed {"succeeded"} else {"failed"}, "stages":stages}))
+    }
+}
+
+pub(crate) fn add_llvm_hint(directory: &Path, result: &mut Value) {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut log) = std::fs::File::open(directory.join("stderr")) else {
+        return;
+    };
+    let mut tail = [0; 8192];
+    let length = log.metadata().map_or(0, |m| m.len());
+    let offset = length.saturating_sub(tail.len() as u64);
+    if log.seek(SeekFrom::Start(offset)).is_err() {
+        return;
+    }
+    let Ok(size) = log.read(&mut tail) else {
+        return;
+    };
+    let message = String::from_utf8_lossy(&tail[..size]);
+    if message.contains("raw profile version mismatch") {
+        result["error"] = json!(
+            "LLVM profile version mismatch. Check rustc and llvm-profdata versions with the same toolchain. Ask before changing the server's LLVM configuration."
+        );
+    } else if message.contains("failed to find llvm-tools-preview") {
+        result["error"] = json!(
+            "LLVM tools unavailable for the active compiler. Retry with an installed rustup toolchain containing llvm-tools-preview. Ask before installing the component."
+        );
     }
 }
 

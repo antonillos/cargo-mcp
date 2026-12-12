@@ -2,6 +2,22 @@ use super::*;
 use std::fs;
 
 #[test]
+fn verify_reports_llvm_errors_from_the_log_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    for (message, hint) in [
+        ("raw profile version mismatch", "llvm-profdata"),
+        ("failed to find llvm-tools-preview", "Ask before installing"),
+    ] {
+        let log = format!("{}\n{message}", "x".repeat(9000));
+        fs::write(dir.path().join("stderr"), log).unwrap();
+        let mut result = json!({"status":"failed","stage":"llvm-cov"});
+        add_llvm_hint(dir.path(), &mut result);
+        let stage = stage_summary("test", &result);
+        assert!(stage["error"].as_str().unwrap().contains(hint));
+    }
+}
+
+#[test]
 fn ci_flags_and_conflicts() {
     let mut check: Check = serde_json::from_value(json!({
         "directory":"/repo","workspace":true,"exclude":["demo"],

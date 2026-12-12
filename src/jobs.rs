@@ -182,6 +182,14 @@ impl Drop for Process {
     }
 }
 
+pub async fn run_coverage(mut command: Command) -> std::io::Result<std::process::ExitStatus> {
+    let target = tempfile::tempdir()?;
+    command.env("CARGO_LLVM_COV_TARGET_DIR", target.path());
+    let status = run(command).await;
+    tokio::task::spawn_blocking(move || drop(target)).await?;
+    status
+}
+
 pub async fn run(mut command: Command) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(unix)]
     command.process_group(0);

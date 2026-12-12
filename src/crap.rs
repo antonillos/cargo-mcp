@@ -13,9 +13,11 @@ pub async fn measure(
 ) -> io::Result<Value> {
     let lcov = directory.join("coverage.lcov");
     let (stdout, stderr) = configure_coverage(&mut coverage, &directory, &lcov)?;
-    let status = crate::jobs::run(coverage).await?;
+    let status = crate::jobs::run_coverage(coverage).await?;
     if !status.success() {
-        return Ok(json!({"status":"failed","stage":"llvm-cov","exit_code":status.code()}));
+        let mut result = json!({"status":"failed","stage":"llvm-cov","exit_code":status.code()});
+        crate::project::add_llvm_hint(&directory, &mut result);
+        return Ok(result);
     }
     configure_analyzer(&mut analyzer, root, &lcov, stdout, stderr);
     let status = crate::jobs::run(analyzer).await?;
