@@ -30,6 +30,16 @@ fn project(dir: &Path, name: &str, source: &str) {
 }
 
 #[test]
+fn prints_version_without_root() {
+    let output = Command::new(BIN).arg("--version").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        concat!("cargo-mcp ", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
 fn requires_root() {
     assert!(!Command::new(BIN).output().unwrap().status.success());
 }
