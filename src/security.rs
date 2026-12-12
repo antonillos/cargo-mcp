@@ -64,11 +64,7 @@ impl Request {
     ) -> Result<Value, String> {
         let manifest = self.prepare(&roots, tool)?;
         let data = roots.inspect(&self.project, &manifest).await?;
-        let root = Path::new(
-            data["workspace_root"]
-                .as_str()
-                .ok_or("Missing workspace root")?,
-        );
+        let root = workspace_root(&data)?;
         let command = self.command(&roots, tool, root, &manifest)?;
         launch(command, tool, directory)
             .await
@@ -127,6 +123,13 @@ impl Request {
         }
         Ok(command)
     }
+}
+
+fn workspace_root(data: &Value) -> Result<&Path, String> {
+    data["workspace_root"]
+        .as_str()
+        .map(Path::new)
+        .ok_or_else(|| "Missing workspace root".into())
 }
 
 async fn launch(mut command: Command, tool: Tool, directory: PathBuf) -> io::Result<Value> {
