@@ -26,7 +26,7 @@ The executable is named `cargo-mcp`. Use its absolute path in your MCP configura
 Choose the absolute path to the executable and one or more trusted project roots. Repeat `--root` for additional roots, including any external directories containing Git worktrees. Every project tool takes an absolute `directory`; `manifest_path` optionally selects a specific Cargo.toml.
 
 - **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
-- **OpenCode** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Check the registration with `opencode mcp list`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
+- **OpenCode 2** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Start a session and call `cargo_capabilities` to verify the integration. On OpenCode 2.4.4, `opencode mcp list --standalone` can return an empty list during startup. Check again from a running session with `/mcps`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
 
 Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. If `cargo-mcp` is already registered, choose a distinct client alias and use the absolute executable path.
 
