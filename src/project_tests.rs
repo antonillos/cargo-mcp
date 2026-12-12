@@ -127,6 +127,13 @@ fn runner_options_are_scoped_to_their_operations() {
     check.project.validate_environment().unwrap();
     let command = check.project.coverage_command();
     assert_eq!(command.as_std().get_current_dir(), Some(Path::new("/repo")));
+    if super::on_path("rustup") {
+        assert_eq!(command.as_std().get_program(), "rustup");
+        assert!(
+            command.as_std().get_args().eq(["run", "stable", "cargo"]),
+            "{command:?}"
+        );
+    }
 }
 
 #[test]

@@ -728,7 +728,7 @@ impl Project {
             std::env::var_os(key)
                 .is_some_and(|path| Path::new(&path).is_absolute() && !Path::new(&path).is_file())
         });
-        if stale && on_path("rustup") {
+        if (stale || self.toolchain.is_some()) && on_path("rustup") {
             let mut command = self.command("rustup");
             command
                 .args([
