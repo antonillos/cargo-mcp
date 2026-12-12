@@ -16,6 +16,13 @@ description: Use the cargo-mcp server to develop, test, verify, and maintain Rus
 - When an operation reports a missing executable, check whether it is already installed outside the client's PATH. If it is missing, ask whether the user wants to install the specific executable, and give the reported install command. If the user declines, use an appropriate available check and identify any skipped validation. For Nextest, offer `cargo_test` as the standard runner.
 - Follow project rules for the final checks. If an optional tool is missing, use an appropriate available check and identify any coverage or security validation that remains pending.
 
+## Connect or recover the MCP session
+
+1. Check the active tool catalog for `cargo_capabilities` and `cargo_workspace`. If they are absent or project calls lack `directory`, inspect the selected client's exact Cargo MCP entry. Use `codex mcp get <alias>` in Codex or inspect the matching MCP entry in the OpenCode configuration. Read the registered command, alias, and all `--root` arguments. Avoid recursive searches and probing guessed roots.
+2. Run `--version` on the registered executable to identify the binary on disk. Check `~/.local/libexec/cargo-mcp/cargo-mcp` if the entry is missing or points to an old binary. If the new binary is missing, use `./install.sh` from the trusted `antonillos/cargo-mcp` checkout. When authorized to register or update it, use the new binary with `agent install <codex|opencode> --name <alias> --root <absolute-checkout>`. On updates, pass every existing root as well.
+3. If the entry already points to the new binary and covers the worktree, refresh the MCP connection or start a fresh client session. When the current session cannot reload its tools, tell the user exactly which client session to reopen and what to verify. Skip standalone JSON-RPC probes for client integration checks.
+4. In the refreshed session, call `cargo_capabilities` and then `cargo_workspace` with the actual crate directory. A missing path error leaves root coverage unknown. If the worktree is outside the configured roots, follow the procedure below.
+
 ## Git worktrees
 
 - Pass the absolute path of the new worktree as `directory`. If a registered root covers it, reuse the existing server.
