@@ -5,6 +5,7 @@ script_dir="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${PREFIX:-$HOME/.local}"
 bin_dir="${BIN_DIR:-${prefix}/libexec/cargo-mcp}"
 share_dir="${SHARE_DIR:-${prefix}/share/cargo-mcp}"
+launcher_dir="${prefix}/bin"
 target_dir="${script_dir}/target"
 binary="cargo-mcp"
 case "${OSTYPE:-}" in
@@ -18,7 +19,7 @@ while (( $# )); do
     --force) force=true ;;
     --no-build) build=false ;;
     -h|--help)
-      printf 'Usage: ./install.sh [--no-build] [--force]\nBuild and install the current checkout. --no-build reuses target/release.\n--force backs up and replaces a differing active skill.\nOverrides: PREFIX, BIN_DIR, SHARE_DIR, SKILLS_DIR. Default PREFIX: ~/.local.\n'
+      printf 'Usage: ./install.sh [--no-build] [--force]\nBuild and install the current checkout. --no-build reuses target/release.\n--force backs up and replaces a differing active skill.\nOverrides: PREFIX, BIN_DIR, SHARE_DIR, SKILLS_DIR. Default PREFIX: ~/.local.\nA command link is installed under PREFIX/bin when the path is available.\n'
       exit 0 ;;
     *) printf 'Error: unknown install option: %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -73,3 +74,22 @@ if ! cmp -s -- "${source_skill}" "${active_skill}"; then
 fi
 mv -f -- "${pending}" "${bin_dir}/${binary}"
 printf 'Installed binary: %s\nInstalled skill: %s\n' "${bin_dir}/${binary}" "${skill_dir}/SKILL.md"
+
+binary_path="$(CDPATH= cd -- "${bin_dir}" && pwd -P)/${binary}"
+mkdir -p -- "${launcher_dir}"
+launcher_path="${launcher_dir}/${binary}"
+if [[ ! "${launcher_path}" -ef "${binary_path}" ]]; then
+  if [[ -e "${launcher_path}" || -L "${launcher_path}" ]]; then
+    printf 'Leaving existing command at %s. Use %s directly.\n' "${launcher_path}" "${binary_path}" >&2
+  elif ! ln -s -- "${binary_path}" "${launcher_path}"; then
+    printf 'Could not install command link. Use %s directly.\n' "${binary_path}" >&2
+  fi
+fi
+
+if [[ "${launcher_path}" -ef "${binary_path}" ]]; then
+  printf 'Command available at: %s\n' "${launcher_path}"
+  resolved_command="$(command -v "${binary}" || true)"
+  if [[ ! "${resolved_command}" -ef "${binary_path}" ]]; then
+    printf 'To use %s in this shell, run:\n  export PATH=%q:"$PATH"\n' "${binary}" "${launcher_dir}"
+  fi
+fi

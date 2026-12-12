@@ -12,11 +12,20 @@ Install current stable Rust and Cargo. To build and install this checkout with B
 
 The installer rebuilds the release binary using Cargo.lock and installs it under `~/.local/libexec/cargo-mcp`. It updates the bundled skill under `~/.local/share/cargo-mcp/skills` and installs the active skill under `~/.agents/skills` (override with `SKILLS_DIR`). An identical active skill is left unchanged. If it differs, use `./install.sh --force` to save a backup and replace it. Set `PREFIX`, `BIN_DIR`, or `SHARE_DIR` to override the destinations. Run `./install.sh --no-build` to reuse a binary already in `target/release`. Re-run `./install.sh` after source changes and restart the MCP client to pick up the replacement binary.
 
+The installer also exposes `cargo-mcp` through a link in `PREFIX/bin` (`~/.local/bin` by default). It preserves commands already present at that path. If your shell cannot find the new executable, add this line to your shell configuration (for example, `~/.zshrc` for Zsh), or run it in the current shell:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+cargo-mcp --help
+```
+
+With a custom `PREFIX`, use its `bin` directory in `PATH`.
+
 Cargo also supports installing the executable directly:
 
 ```sh
 cargo install --path . --locked
-~/.local/libexec/cargo-mcp/cargo-mcp --help
+cargo-mcp --help
 ```
 
 The executable is named `cargo-mcp`. Use its absolute path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
