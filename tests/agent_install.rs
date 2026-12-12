@@ -35,9 +35,9 @@ fn installer_registers_both_clients_and_preserves_a_custom_skill() {
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let prefix = if client == "opencode" {
-            "mcp\nadd\ncargo-mcp-local\n--global\n--\n"
+            "mcp\nadd\ncargo-mcp\n--global\n--\n"
         } else {
-            "mcp\nadd\ncargo-mcp-local\n--\n"
+            "mcp\nadd\ncargo-mcp\n--\n"
         };
         assert!(stdout.starts_with(prefix), "{stdout}");
         assert!(stdout.contains(&format!(

@@ -20,7 +20,7 @@ pub enum Action {
         #[arg(long, required = true)]
         root: Vec<PathBuf>,
         /// Registration name in the selected client.
-        #[arg(long, default_value = "cargo-mcp-local")]
+        #[arg(long, default_value = "cargo-mcp")]
         name: String,
         /// Back up and replace a differing installed skill.
         #[arg(long)]
