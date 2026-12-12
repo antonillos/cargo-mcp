@@ -757,30 +757,45 @@ impl Project {
             std::env::var_os(key)
                 .is_some_and(|path| Path::new(&path).is_absolute() && !Path::new(&path).is_file())
         });
-        if (stale || self.toolchain.is_some()) && on_path("rustup") {
-            let mut command = self.command("rustup");
-            command
-                .args([
-                    "run",
-                    self.toolchain.as_deref().unwrap_or("stable"),
-                    "cargo",
-                ])
-                .env_remove("LLVM_COV")
-                .env_remove("LLVM_PROFDATA");
+        if let Some(toolchain) = self
+            .toolchain
+            .as_deref()
+            .or_else(|| (stale && on_path("rustup")).then_some("stable"))
+        {
+            let mut command = self.rustup_command(toolchain, "cargo");
+            for key in [
+                "CARGO",
+                "RUSTC",
+                "CARGO_BUILD_RUSTC",
+                "LLVM_COV",
+                "LLVM_PROFDATA",
+            ] {
+                command.env_remove(key);
+            }
             return command;
         }
         self.command("cargo")
     }
 
+    fn rustup_command(&self, toolchain: &str, name: &str) -> Command {
+        let mut command = self.base_command("rustup");
+        command.args(["run", toolchain, name]);
+        command
+    }
+
     pub(crate) fn command(&self, name: &str) -> Command {
+        match &self.toolchain {
+            Some(toolchain) => self.rustup_command(toolchain, name),
+            None => self.base_command(name),
+        }
+    }
+
+    fn base_command(&self, name: &str) -> Command {
         let mut cmd = Command::new(name);
         cmd.current_dir(&self.directory)
             .envs(&self.env)
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        if let Some(name) = &self.toolchain {
-            cmd.env("RUSTUP_TOOLCHAIN", name);
-        }
         cmd
     }
 }

@@ -127,13 +127,26 @@ fn runner_options_are_scoped_to_their_operations() {
     check.project.validate_environment().unwrap();
     let command = check.project.coverage_command();
     assert_eq!(command.as_std().get_current_dir(), Some(Path::new("/repo")));
-    if super::on_path("rustup") {
-        assert_eq!(command.as_std().get_program(), "rustup");
+    assert_eq!(command.as_std().get_program(), "rustup");
+    assert!(command.as_std().get_args().eq(["run", "stable", "cargo"]));
+    for key in [
+        "CARGO",
+        "RUSTC",
+        "CARGO_BUILD_RUSTC",
+        "LLVM_COV",
+        "LLVM_PROFDATA",
+    ] {
         assert!(
-            command.as_std().get_args().eq(["run", "stable", "cargo"]),
-            "{command:?}"
+            command
+                .as_std()
+                .get_envs()
+                .any(|(name, value)| name == key && value.is_none()),
+            "{key}"
         );
     }
+    let rustc = check.project.command("rustc");
+    assert_eq!(rustc.as_std().get_program(), "rustup");
+    assert!(rustc.as_std().get_args().eq(["run", "stable", "rustc"]));
 }
 
 #[test]
