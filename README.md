@@ -25,6 +25,15 @@ The executable is named `cargo-mcp`. Use its absolute path in your MCP configura
 
 Choose the absolute path to the executable and one or more trusted project roots. Repeat `--root` for additional roots, including any external directories containing Git worktrees. Every project tool takes an absolute `directory`; `manifest_path` optionally selects a specific Cargo.toml.
 
+Register the binary and install the agent skill with either command.
+
+```sh
+~/.local/libexec/cargo-mcp/cargo-mcp agent install codex --root "$PWD"
+~/.local/libexec/cargo-mcp/cargo-mcp agent install opencode --root "$PWD"
+```
+
+Registration is global with the alias `cargo-mcp-local`. Choose a fresh alias with `--name` if that name is already in use. Repeat `--root` for additional trusted projects. The installer preserves existing skill contents. Codex installs the skill under `~/.agents/skills`. OpenCode uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills`. Set `CARGO_MCP_SKILLS_DIR` to override the selected destination.
+
 - **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **OpenCode 2** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Start a session and call `cargo_capabilities` to verify the integration. On OpenCode 2.4.4, `opencode mcp list --standalone` can return an empty list during startup. Check again from a running session with `/mcps`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
 

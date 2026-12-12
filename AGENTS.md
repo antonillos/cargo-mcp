@@ -6,6 +6,13 @@ only when that placement has a concrete benefit.
 Keep MCP responses compact. Return bounded diagnostics and summaries by
 default, and expose full command output through paginated logs.
 
+## Cargo MCP calls
+
+Pass the absolute checkout or worktree path as `directory` on each project
+operation. Select a different checkout by passing a different `directory`
+on the next call. Use `manifest_path` for a specific manifest when needed.
+The server must be launched with a `--root` that covers the directory.
+
 # Model selection for cargo-mcp
 
 End every iteration, including handoffs and blocked work, with a recommendation

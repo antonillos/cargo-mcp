@@ -1,3 +1,4 @@
+mod agent;
 mod crap;
 mod dependencies;
 mod diagnostics;
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 #[derive(Parser)]
+#[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
 struct Cli {
     /// Trusted project root. Repeat for additional roots.
     #[arg(long, required = true)]
@@ -27,6 +29,8 @@ struct Cli {
     check_crap: bool,
     #[arg(long, requires = "check_crap")]
     base_baseline: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<agent::Command>,
 }
 
 #[derive(Clone)]
@@ -363,13 +367,20 @@ impl ServerHandler for Server {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return command.run();
+    }
     if cli.check_crap {
         crap::enforce(&cli.root[0], cli.base_baseline.as_deref())?;
         return Ok(());
     }
+    serve(cli.root).await
+}
+
+async fn serve(root: Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let jobs = std::sync::Arc::new(jobs::Registry::new()?);
     let server = Server {
-        roots: Roots::new(cli.root)?,
+        roots: Roots::new(root)?,
         jobs: jobs.clone(),
         tool_router: Server::tool_router(),
     };
