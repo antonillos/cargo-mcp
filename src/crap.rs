@@ -24,7 +24,12 @@ pub async fn measure(
     if !matches!(status.code(), Some(0 | 1)) {
         return Ok(json!({"status":"failed","stage":"crap","exit_code":status.code()}));
     }
-    tokio::task::spawn_blocking(move || read_measurement(&directory, baseline)).await?
+    tokio::task::spawn_blocking(move || {
+        let mut result = read_measurement(&directory, baseline)?;
+        result["exit_code"] = json!(status.code());
+        Ok(result)
+    })
+    .await?
 }
 
 fn configure_coverage(
@@ -127,6 +132,7 @@ fn summarize(report: &Value, limit: Option<u64>) -> io::Result<Value> {
     let failed = limit.is_some_and(|max| count as u64 > max);
     Ok(json!({"status":if failed {"failed"} else {"succeeded"},
         "threshold":8,"functions":entries.len(),"warnings":count,"max_warnings":limit,
+        "gate":{"warnings":count,"limit":limit,"passed":limit.map(|_| !failed)},
         "top":top,"truncated":count>5}))
 }
 

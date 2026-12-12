@@ -3,7 +3,16 @@ use super::*;
 #[test]
 fn respects_threshold_and_baseline_and_rejects_missing_data() {
     let report = json!({"entries":[{"crap":8.0},{"crap":8.01}]});
-    assert_eq!(summarize(&report, Some(1)).unwrap()["status"], "succeeded");
+    let passed = summarize(&report, Some(1)).unwrap();
+    assert_eq!(passed["status"], "succeeded");
+    assert_eq!(
+        passed["gate"],
+        json!({"warnings":1,"limit":1,"passed":true})
+    );
+    assert_eq!(
+        summarize(&report, None).unwrap()["gate"]["passed"],
+        Value::Null
+    );
     assert_eq!(summarize(&report, Some(0)).unwrap()["status"], "failed");
     assert_eq!(summarize(&report, None).unwrap()["warnings"], 1);
     assert!(summarize(&json!({"entries":[]}), None).is_err());

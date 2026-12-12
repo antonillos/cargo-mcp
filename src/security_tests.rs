@@ -83,6 +83,35 @@ async fn runs_security_jobs_with_optional_tools_when_available() {
     }
 }
 
+#[test]
+fn builds_audit_and_deny_commands_without_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    fs::write(path.join("Cargo.lock"), "").unwrap();
+    let roots = Roots::new(vec![path.clone()]).unwrap();
+    let request: Request = serde_json::from_value(json!({
+        "directory": path, "no_fetch": true, "checks": ["licenses"]
+    }))
+    .unwrap();
+    let manifest = path.join("Cargo.toml");
+    let deny = request
+        .command(&roots, Tool::Deny, &path, &manifest)
+        .unwrap();
+    let args: Vec<_> = deny.as_std().get_args().collect();
+    assert!(args.contains(&std::ffi::OsStr::new("--disable-fetch")));
+    assert!(args.contains(&std::ffi::OsStr::new("licenses")));
+    assert!(
+        request
+            .command(&roots, Tool::Audit, &path, &manifest)
+            .is_err()
+    );
+    let audit: Request = serde_json::from_value(json!({"directory":path,"no_fetch":true})).unwrap();
+    let command = audit
+        .command(&roots, Tool::Audit, &path, &manifest)
+        .unwrap();
+    assert!(command.as_std().get_args().any(|arg| arg == "--no-fetch"));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn launch_parses_both_streams_without_installed_plugins() {

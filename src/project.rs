@@ -685,7 +685,13 @@ impl Roots {
                 .await
                 .unwrap_or_else(|error| json!({"status":"failed","error":error}));
             passed &= result["status"] == "succeeded";
-            let summary = stage_summary(stage, &result);
+            let mut summary = stage_summary(stage, &result);
+            summary["operation"] = json!(if operation == Operation::Crap {
+                "coverage_and_crap"
+            } else {
+                stage
+            });
+            summary["log_stage"] = json!(stage);
             stages.push(summary);
         }
         Ok(json!({"status":if passed {"succeeded"} else {"failed"}, "stages":stages}))
@@ -730,6 +736,7 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
         "error",
         "warnings",
         "max_warnings",
+        "gate",
         "top",
         "threshold",
         "stage",
