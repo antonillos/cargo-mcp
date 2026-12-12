@@ -1,6 +1,9 @@
 use clap::{Subcommand, ValueEnum};
 use std::path::PathBuf;
 
+#[path = "registration.rs"]
+mod registration;
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Manage client registration and the agent skill.
@@ -77,7 +80,32 @@ fn register(
     name: &str,
     executable: PathBuf,
     roots: Vec<PathBuf>,
-) -> std::io::Result<()> {
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = registration::config_path(client)?;
+    let _lock = registration_lock(&path)?;
+    if registration::update(&path, client, name, &executable, &roots)? {
+        return Ok(());
+    }
+    add_server(client, name, executable, roots)
+}
+
+fn registration_lock(path: &std::path::Path) -> Result<std::fs::File, Box<dyn std::error::Error>> {
+    let dir = path.parent().ok_or("Invalid config directory")?;
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(".cargo-mcp.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+fn add_server(
+    client: Client,
+    name: &str,
+    executable: PathBuf,
+    roots: Vec<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut command = match client {
         Client::Codex => std::process::Command::new("codex"),
         Client::Opencode => std::process::Command::new("opencode"),
@@ -91,9 +119,7 @@ fn register(
         command.arg("--root").arg(root);
     }
     if !command.status()?.success() {
-        return Err(std::io::Error::other(
-            "Client rejected the MCP registration",
-        ));
+        return Err(std::io::Error::other("Client rejected the MCP registration").into());
     }
     Ok(())
 }
