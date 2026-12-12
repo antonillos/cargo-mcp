@@ -18,6 +18,106 @@ fn verify_reports_llvm_errors_from_the_log_tail() {
 }
 
 #[test]
+fn finds_nearest_baseline_within_authorized_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let member = root.join("rust/dispatcher");
+    fs::create_dir_all(&member).unwrap();
+    fs::create_dir_all(root.join("tools/crap")).unwrap();
+    fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+    let baseline = root.join("tools/crap/baseline.json");
+    fs::write(&baseline, "{}").unwrap();
+    let roots = Roots::new(vec![root.clone()]).unwrap();
+    assert_eq!(roots.crap_baseline(&member).unwrap(), Some(baseline));
+    let restricted = Roots::new(vec![member.clone()]).unwrap();
+    assert_eq!(restricted.crap_baseline(&member).unwrap(), None);
+    fs::write(member.join(".git"), "gitdir: nested").unwrap();
+    assert_eq!(roots.crap_baseline(&member).unwrap(), None);
+}
+
+#[test]
+fn partial_measurements_skip_the_global_budget() {
+    let root = Path::new("/repo");
+    let baseline = root.join("tools/crap/baseline.json");
+    let data = json!({"workspace_root":root,"packages":[
+        {"manifest_path":"/repo/a/Cargo.toml"},{"manifest_path":"/repo/b/Cargo.toml"}
+    ]});
+    let mut check: Check = serde_json::from_value(json!({"directory":root})).unwrap();
+    let skip = |c: &Check| Roots::skip_budget(c, root, &baseline, &data);
+    assert!(skip(&check).is_some());
+    check.workspace = true;
+    assert_eq!(skip(&check), None);
+    assert!(Roots::skip_budget(&check, &root.join("a"), &baseline, &data).is_some());
+    check.exclude.push("b".into());
+    assert_eq!(
+        skip(&check.stage_options(Operation::Crap)),
+        Some("package selection")
+    );
+    check.exclude.clear();
+    check.workspace = false;
+    check.packages.push("a".into());
+    assert_eq!(skip(&check), Some("package selection"));
+    check.packages.clear();
+    check.features.push("demo".into());
+    assert_eq!(skip(&check), Some("feature or target selection"));
+}
+
+#[test]
+fn nested_workspace_requires_a_matching_baseline_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("rust/dispatcher");
+    let baseline = dir.path().join("tools/crap/baseline.json");
+    fs::create_dir_all(baseline.parent().unwrap()).unwrap();
+    let check = serde_json::from_value(json!({"directory":workspace})).unwrap();
+    let data = json!({"workspace_root":workspace,"packages":[
+        {"manifest_path":workspace.join("Cargo.toml")}
+    ]});
+    for (scope, expected) in [
+        (None, false),
+        (Some("rust/other"), false),
+        (Some("rust/dispatcher"), true),
+    ] {
+        fs::write(&baseline, json!({"rust_workspace":scope}).to_string()).unwrap();
+        assert_eq!(
+            Roots::skip_budget(&check, &workspace, &baseline, &data).is_none(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn budget_scope_reports_baseline_and_skip_reason() {
+    let baseline = Path::new("/repo/tools/crap/baseline.json");
+    let mut measured = json!({"gate":{"passed":null}});
+    Roots::report_budget_scope(&mut measured, Some(baseline), Some("package selection"));
+    assert_eq!(measured["baseline_path"], json!(baseline));
+    assert_eq!(measured["gate"]["skipped_reason"], "package selection");
+    assert!(measured["gate"]["passed"].is_null());
+
+    let mut failed = json!({"status":"failed"});
+    Roots::report_budget_scope(&mut failed, Some(baseline), Some("package selection"));
+    assert!(failed.get("gate").is_none());
+
+    let mut unbudgeted = json!({"gate":{"passed":null}});
+    Roots::report_budget_scope(&mut unbudgeted, None, None);
+    assert_eq!(unbudgeted, json!({"gate":{"passed":null}}));
+}
+
+#[test]
+fn verification_preserves_crap_environment() {
+    let environment = json!({"os":"linux","architecture":"x86_64","requested_toolchain":"stable"});
+    let stage = stage_summary(
+        "test",
+        &json!({
+            "status":"succeeded","environment":environment,
+            "gate":{"warnings":3,"limit":3,"passed":true}
+        }),
+    );
+    assert_eq!(stage["environment"], environment);
+    assert_eq!(stage["gate"]["passed"], true);
+}
+
+#[test]
 fn ci_flags_and_conflicts() {
     let mut check: Check = serde_json::from_value(json!({
         "directory":"/repo","workspace":true,"exclude":["demo"],
@@ -219,7 +319,7 @@ async fn coverage_setup_propagates_launch_failure_with_or_without_budget() {
         let args = check.args(Operation::Crap).unwrap();
         assert!(
             roots
-                .measure_crap(&check, &manifest, args, root.clone())
+                .measure_crap(&check, &manifest, &json!({}), args, root.clone())
                 .await
                 .is_err()
         );

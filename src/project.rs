@@ -566,29 +566,129 @@ impl Roots {
         }
         Ok(expected)
     }
+    fn selection_reason(check: &Check) -> Option<&'static str> {
+        if !check.packages.is_empty() || !check.exclude.is_empty() {
+            return Some("package selection");
+        }
+        if !check.features.is_empty() || check.no_default_features || check.target.is_some() {
+            return Some("feature or target selection");
+        }
+        None
+    }
+
+    fn skip_budget(
+        check: &Check,
+        root: &Path,
+        baseline: &Path,
+        data: &Value,
+    ) -> Option<&'static str> {
+        if data["workspace_root"].as_str().map(Path::new) != Some(root) {
+            return Some("workspace outside analysis root");
+        }
+        if !Self::baseline_covers_workspace(baseline, root) {
+            return Some("baseline does not declare this workspace");
+        }
+        if let Some(reason) = Self::selection_reason(check) {
+            return Some(reason);
+        }
+        let Some(members) = data["packages"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        else {
+            return Some("unknown workspace members");
+        };
+        if !check.workspace && members.len() > 1 {
+            return Some("use workspace=true for all members");
+        }
+        members
+            .iter()
+            .any(|member| {
+                member["manifest_path"]
+                    .as_str()
+                    .is_none_or(|path| !Path::new(path).starts_with(root))
+            })
+            .then_some("member outside analysis root")
+    }
+
+    fn baseline_covers_workspace(baseline: &Path, root: &Path) -> bool {
+        let Some(repository) = baseline
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+        else {
+            return false;
+        };
+        let Ok(relative) = root.strip_prefix(repository) else {
+            return false;
+        };
+        if relative.as_os_str().is_empty() {
+            return baseline == root.join("tools/crap/baseline.json");
+        }
+        std::fs::read(baseline)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|config| config["rust_workspace"].as_str().map(PathBuf::from))
+            .is_some_and(|scope| scope == relative)
+    }
+
     async fn measure_crap(
         &self,
         check: &Check,
         manifest: &Path,
+        metadata: &Value,
         args: Vec<String>,
         directory: PathBuf,
     ) -> Result<Value, String> {
         let p = &check.project;
         let root = manifest.parent().ok_or("Missing project directory")?;
-        let baseline = root.join("tools/crap/baseline.json");
-        let baseline = if baseline.try_exists().map_err(|e| e.to_string())? {
-            Some(self.resolve(&baseline)?)
-        } else {
-            None
-        };
+        let baseline = self.crap_baseline(root)?;
+        let reason = baseline
+            .as_deref()
+            .and_then(|path| Self::skip_budget(check, root, path, metadata));
+        let applied = baseline.clone().filter(|_| reason.is_none());
         let mut coverage = p.coverage_command();
         coverage.args(args).arg("--manifest-path").arg(manifest);
         if !check.all_targets {
             coverage.arg("--all-targets");
         }
-        crate::crap::measure(coverage, p.command("cargo"), root, directory, baseline)
-            .await
-            .map_err(|e| e.to_string())
+        let mut result =
+            crate::crap::measure(coverage, p.command("cargo"), root, directory, applied)
+                .await
+                .map_err(|e| e.to_string())?;
+        Self::report_budget_scope(&mut result, baseline.as_deref(), reason);
+        result["environment"] = json!({
+            "os": std::env::consts::OS,
+            "architecture": std::env::consts::ARCH,
+            "requested_toolchain": p.toolchain,
+            "versions": self.versions(p.clone()).await.ok(),
+        });
+        Ok(result)
+    }
+    fn report_budget_scope(result: &mut Value, baseline: Option<&Path>, reason: Option<&str>) {
+        if let Some(path) = baseline {
+            result["baseline_path"] = json!(path);
+        }
+        if let Some(reason) = reason
+            && result["gate"].is_object()
+        {
+            result["gate"]["skipped_reason"] = json!(reason);
+        }
+    }
+
+    fn crap_baseline(&self, directory: &Path) -> Result<Option<PathBuf>, String> {
+        for dir in directory.ancestors() {
+            if !self.0.iter().any(|root| dir.starts_with(root)) {
+                break;
+            }
+            let candidate = dir.join("tools/crap/baseline.json");
+            if candidate.try_exists().map_err(|e| e.to_string())? {
+                return self.resolve(&candidate).map(Some);
+            }
+            if dir.join(".git").try_exists().map_err(|e| e.to_string())? {
+                break;
+            }
+        }
+        Ok(None)
     }
     async fn execute_stage(
         &self,
@@ -602,7 +702,9 @@ impl Roots {
         operation.require_optional_tools()?;
         let metadata = self.inspect(p, &manifest).await?;
         if operation == Operation::Crap {
-            return self.measure_crap(&check, &manifest, args, directory).await;
+            return self
+                .measure_crap(&check, &manifest, &metadata, args, directory)
+                .await;
         }
         let mut command = p.stage_command(operation, args, &manifest, &directory)?;
         if operation == Operation::Clean {
@@ -737,6 +839,8 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
         "warnings",
         "max_warnings",
         "gate",
+        "environment",
+        "baseline_path",
         "top",
         "threshold",
         "stage",
