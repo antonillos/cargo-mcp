@@ -13,6 +13,10 @@ operation. Select a different checkout by passing a different `directory`
 on the next call. Use `manifest_path` for a specific manifest when needed.
 The server must be launched with a `--root` that covers the directory.
 
+After creating or attaching a Git worktree, use its absolute path as
+`directory`. For a worktree outside the registered roots, follow the
+[Cargo MCP skill's worktree procedure](skills/cargo-mcp/SKILL.md#git-worktrees).
+
 # Model selection for cargo-mcp
 
 End every iteration, including handoffs and blocked work, with a recommendation

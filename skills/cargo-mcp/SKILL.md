@@ -14,3 +14,9 @@ description: Use the cargo-mcp server to develop, test, verify, and maintain Rus
 - Read status, counts, and compact findings first. Fetch `cargo_logs` only for missing evidence. Read the relevant stream and, for `cargo_verify`, the affected `stage` (`fmt`, `clippy`, or `test`). Start at byte offset 0 and follow `next_offset` only while more context is needed.
 - Treat a failed scan or an incomplete report as inconclusive. Use `cargo_audit` for RustSec findings and `cargo_deny` for policy checks. Distinguish findings, warnings, and execution errors in your report.
 - Follow project rules for the final checks. If an optional tool is missing, use an appropriate available check and identify any coverage or security validation that remains pending.
+
+## Git worktrees
+
+- Pass the absolute path of the new worktree as `directory`. If a registered root covers it, reuse the existing server.
+- If the worktree is outside the registered roots, inspect the current client registration. When authorized to update it, run the installed binary with `cargo-mcp agent install <codex|opencode> --name <existing-alias>`. Pass one `--root` for each existing root and add `--root <absolute-worktree-path>`. Reuse the installed binary.
+- Reload the client and verify both the new worktree and the original checkout with `cargo_workspace`. If registration cannot be updated, report the rejected directory and follow the project's Cargo fallback rules.
