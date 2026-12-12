@@ -1,0 +1,192 @@
+use super::*;
+use std::fs;
+
+#[test]
+fn ci_flags_and_conflicts() {
+    let mut check: Check = serde_json::from_value(json!({
+        "directory":"/repo","workspace":true,"exclude":["demo"],
+        "all_targets":true,"features":["a","b"],"locked":true,
+        "profile":"dev","target":"aarch64-apple-darwin","offline":true
+    }))
+    .unwrap();
+    assert_eq!(
+        check.args(Operation::Check).unwrap(),
+        [
+            "check",
+            "--message-format=json",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--offline",
+            "--exclude=demo",
+            "--features=a",
+            "--features=b",
+            "--target=aarch64-apple-darwin",
+            "--profile=dev"
+        ]
+    );
+    check.packages.push("app".into());
+    assert!(check.args(Operation::Check).is_err());
+    check.workspace = false;
+    assert!(check.args(Operation::Check).is_err());
+    check.exclude.clear();
+    assert!(
+        check
+            .args(Operation::Check)
+            .unwrap()
+            .contains(&"--package=app".into())
+    );
+    check.all_features = true;
+    assert!(check.args(Operation::Check).is_err());
+}
+
+#[test]
+fn rejects_missing_manifest_and_unsafe_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots::new(vec![dir.path().into()]).unwrap();
+    let mut p: Project = serde_json::from_value(json!({"directory":dir.path()})).unwrap();
+    roots.prepare(&mut p).unwrap();
+    assert!(roots.manifest(&p).is_err());
+    p.env.insert("RUSTC".into(), "other".into());
+    assert!(roots.prepare(&mut p).is_err());
+    assert!(roots.resolve(&dir.path().join("..")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let link = dir.path().join("Cargo.toml");
+    let target = outside.path().join("Cargo.toml");
+    fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(target, &link).unwrap();
+    let roots = Roots::new(vec![dir.path().into()]).unwrap();
+    assert!(roots.resolve(&link).is_err());
+}
+
+#[tokio::test]
+async fn discovers_virtual_workspace_from_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("app");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers=['app']\nresolver='3'",
+    )
+    .unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname='app'\nversion='0.1.0'\nedition='2024'",
+    )
+    .unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    let roots = Roots::new(vec![dir.path().into()]).unwrap();
+    let project = || serde_json::from_value(json!({"directory":member})).unwrap();
+    let data = roots.metadata(project(), true).await.unwrap();
+    assert_eq!(data["root"], json!(dir.path().canonicalize().unwrap()));
+    assert_eq!(data["members"][0]["name"], "app");
+    let narrow = Roots::new(vec![member.clone()]).unwrap();
+    assert!(narrow.metadata(project(), true).await.is_err());
+}
+
+#[test]
+fn runner_options_are_scoped_to_their_operations() {
+    let mut check: Check =
+        serde_json::from_value(json!({"directory":"/repo","test_filter":"smoke"})).unwrap();
+    assert!(check.args(Operation::Test).is_ok());
+    assert!(check.args(Operation::Build).is_err());
+    check.crap = true;
+    assert!(check.args(Operation::Verify).is_err());
+    check.crap = false;
+    check.test_filter = None;
+    check.bin = Some("app".into());
+    assert!(check.args(Operation::Run).is_ok());
+    assert!(check.args(Operation::Clippy).is_err());
+    check.example = Some("demo".into());
+    assert!(check.args(Operation::Run).is_err());
+    check.bin = None;
+    check.example = None;
+    check.profile = Some("dev".into());
+    assert!(
+        check
+            .args(Operation::Nextest)
+            .unwrap()
+            .contains(&"--cargo-profile=dev".into())
+    );
+    assert!(
+        check
+            .args(Operation::Coverage)
+            .unwrap()
+            .contains(&"--summary-only".into())
+    );
+    assert!(check.args(Operation::Fmt).is_err());
+    check.project.toolchain = Some("-invalid".into());
+    assert!(check.project.validate_environment().is_err());
+    check.project.toolchain = Some("stable".into());
+    check.project.validate_environment().unwrap();
+    let command = check.project.coverage_command();
+    assert_eq!(command.as_std().get_current_dir(), Some(Path::new("/repo")));
+}
+
+#[test]
+fn clean_target_must_be_authorized_and_cannot_contain_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let roots = Roots::new(vec![root.clone()]).unwrap();
+    let workspace = root.join("app");
+    fs::create_dir(&workspace).unwrap();
+    let metadata = |target: &Path| json!({"workspace_root":workspace,"target_directory":target});
+    assert!(roots.clean_target(&metadata(&root)).is_err());
+    assert!(
+        roots
+            .clean_target(&metadata(root.parent().unwrap()))
+            .is_err()
+    );
+    assert!(
+        roots
+            .clean_target(&metadata(&workspace.join("../other")))
+            .is_err()
+    );
+    let target = workspace.join("target");
+    assert_eq!(roots.clean_target(&metadata(&target)).unwrap(), target);
+    assert!(roots.clean_target(&metadata(&root.join("other"))).is_err());
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("Cargo.toml"), "").unwrap();
+    assert!(roots.clean_target(&metadata(&target)).is_err());
+}
+
+#[test]
+fn verify_format_respects_excluded_members() {
+    let data = json!({"packages":[{"name":"a"},{"name":"b"}]});
+    assert_eq!(
+        super::selected_packages(&data, &["a".into()]).unwrap(),
+        ["b"]
+    );
+    assert!(super::selected_packages(&data, &["a".into(), "b".into()]).is_err());
+}
+
+#[tokio::test]
+async fn coverage_setup_propagates_launch_failure_with_or_without_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let roots = Roots::new(vec![root.clone()]).unwrap();
+    let manifest = root.join("Cargo.toml");
+    let mut check: Check =
+        serde_json::from_value(json!({"directory":root.join("missing")})).unwrap();
+    for all_targets in [false, true] {
+        if all_targets {
+            fs::create_dir_all(root.join("tools/crap")).unwrap();
+            fs::write(root.join("tools/crap/baseline.json"), "{}").unwrap();
+        }
+        check.all_targets = all_targets;
+        let args = check.args(Operation::Crap).unwrap();
+        assert!(
+            roots
+                .measure_crap(&check, &manifest, args, root.clone())
+                .await
+                .is_err()
+        );
+        assert!(root.join("stderr").exists());
+    }
+}

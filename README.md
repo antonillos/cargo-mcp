@@ -1,0 +1,67 @@
+# antonillos-cargo-mcp
+
+A local MCP server for Rust development. It runs Cargo through stdio, returns compact reports, and keeps full command output available through paginated logs.
+
+## Install from a checkout
+
+Install current stable Rust and Cargo. To build and install this checkout with Bash, run:
+
+```sh
+./install.sh
+```
+
+The installer rebuilds the release binary using Cargo.lock and installs it under `~/.local/bin`. It also copies the agent skill under `~/.local/share/antonillos-cargo-mcp/skills`. Set `PREFIX`, `BIN_DIR`, or `SHARE_DIR` to override the destinations. Run `./install.sh --no-build` to reuse a binary already in `target/release`. Re-run `./install.sh` after source changes and restart the MCP client to pick up the replacement binary.
+
+Cargo also supports installing the executable directly:
+
+```sh
+cargo install --path . --locked
+antonillos-cargo-mcp --help
+```
+
+The executable is named `antonillos-cargo-mcp`. Use its absolute path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
+
+## Connect a client
+
+Choose the absolute path to the executable and one or more trusted project roots. Repeat `--root` for additional roots, including any external directories containing Git worktrees. Every project tool takes an absolute `directory`; `manifest_path` optionally selects a specific Cargo.toml.
+
+- **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add antonillos-cargo-mcp -- /absolute/path/to/antonillos-cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+- **OpenCode** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Check the registration with `opencode mcp list`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
+
+Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. Register it under `antonillos-cargo-mcp` so it can coexist with another Cargo server.
+
+Use `./install.sh --install-skill` to install directly into `~/.agents/skills` (override with `SKILLS_DIR`). Existing skill directories are protected. Unix distribution artifacts contain a tar.gz archive to preserve executable permissions.
+
+Install the [agent behavior skill](skills/antonillos-cargo-mcp/SKILL.md) as `~/.agents/skills/antonillos-cargo-mcp/SKILL.md` or `.agents/skills/antonillos-cargo-mcp/SKILL.md` at the consuming project root. Both clients support these locations. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills) · [OpenCode skills documentation](https://opencode.ai/docs/skills/)
+
+Only authorize trusted project roots. Build scripts, proc macros, tests, and executable targets run with the MCP server's OS permissions. The root checks constrain project selection.
+
+## Tools
+
+| Area | Tools |
+| --- | --- |
+| Project | `cargo_capabilities`, `cargo_toolchain`, `cargo_metadata`, `cargo_workspace` |
+| Build and quality | `cargo_check`, `cargo_build`, `cargo_clean`, `cargo_run`, `cargo_fmt`, `cargo_fmt_check`, `cargo_clippy`, `cargo_verify` |
+| Tests and coverage | `cargo_test`, `cargo_nextest`, `cargo_bench`, `cargo_coverage`, `cargo_crap` |
+| Dependencies | `cargo_add`, `cargo_remove`, `cargo_update`, `cargo_tree`, `cargo_outdated` |
+| Security | `cargo_audit`, `cargo_deny` |
+| Jobs | `cargo_jobs`, `cargo_status`, `cargo_cancel`, `cargo_logs` |
+
+For routine verification call `cargo_verify` with `directory`. Use `locked: true` for a checked-in lockfile, `deny_warnings: true` to make Clippy warnings fail, and `crap: true` to measure CRAP during the same instrumented test run. Verification stops after the first failed stage by default. Set `continue_on_failure: true` to run all stages.
+
+Queries return compact reports. Long-running commands accept `background: true` and an optional `timeout_seconds`. Poll `cargo_status` by `execution_id`, then use `cargo_logs` for the relevant stream and follow `next_offset` as needed. For verification logs also pass the stage name `fmt`, `clippy`, or `test`. Logs and job history are scoped to one server session. Full descendant cancellation is implemented on Unix.
+
+## Optional tools
+
+| Operation | Requirement |
+| --- | --- |
+| Formatting and linting | Rust toolchain components `rustfmt` and `clippy` |
+| Nextest | `cargo-nextest` |
+| Coverage | `cargo-llvm-cov` and `llvm-tools-preview` |
+| CRAP | Coverage requirements plus `cargo-crap` |
+| Outdated | `cargo-outdated` |
+| Security | `cargo-audit` and `cargo-deny` |
+
+Install optional Cargo tools on the server's PATH. For this project's pinned CI versions and CRAP budget see [the verification workflow](.github/workflows/verify.yml) and [the baseline](tools/crap/baseline.json).
+
+`cargo_clean` requires the workspace's own `target` directory. Dedicate this directory to build artifacts. `cargo_verify` accepts exact workspace member names in `exclude`.

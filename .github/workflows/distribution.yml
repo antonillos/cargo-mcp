@@ -1,0 +1,35 @@
+name: Build distribution
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  binary:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            binary: antonillos-cargo-mcp
+          - runner: macos-15
+            platform: macos-arm64
+            binary: antonillos-cargo-mcp
+          - runner: windows-2025
+            platform: windows-x86_64
+            binary: antonillos-cargo-mcp.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked
+      - run: ./target/release/${{ matrix.binary }} --help
+      - if: runner.os != 'Windows'
+        run: tar -czf binary.tar.gz -C target/release antonillos-cargo-mcp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: antonillos-cargo-mcp-${{ matrix.platform }}
+          path: ${{ runner.os == 'Windows' && 'target/release/antonillos-cargo-mcp.exe' || 'binary.tar.gz' }}
+          if-no-files-found: error

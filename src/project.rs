@@ -1,0 +1,731 @@
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+use tokio::process::Command;
+
+pub const ALLOWED_ENV: &[&str] = &["CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "RUST_BACKTRACE"];
+
+pub fn on_path(name: &str) -> bool {
+    use std::fs;
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| {
+        let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::metadata(path).is_ok_and(|m| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                m.is_file() && m.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            m.is_file()
+        })
+    })
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+pub struct Project {
+    /// Absolute directory under a configured root.
+    directory: PathBuf,
+    /// Relative to directory or absolute.
+    manifest_path: Option<PathBuf>,
+    toolchain: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    #[serde(flatten)]
+    project: Project,
+    #[serde(default)]
+    pub background: bool,
+    pub timeout_seconds: Option<std::num::NonZeroU32>,
+    #[serde(default)]
+    program_args: Vec<String>,
+    bin: Option<String>,
+    example: Option<String>,
+    #[serde(default)]
+    deny_warnings: bool,
+    test_filter: Option<String>,
+    #[serde(default)]
+    continue_on_failure: bool,
+    /// Run tests under LLVM coverage and apply CRAP during verify.
+    #[serde(default)]
+    crap: bool,
+    #[serde(default)]
+    workspace: bool,
+    #[serde(default)]
+    packages: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    all_features: bool,
+    #[serde(default)]
+    no_default_features: bool,
+    #[serde(default)]
+    all_targets: bool,
+    target: Option<String>,
+    profile: Option<String>,
+    #[serde(default)]
+    locked: bool,
+    #[serde(default)]
+    offline: bool,
+    #[serde(default)]
+    frozen: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Check,
+    Build,
+    Clean,
+    Run,
+    Fmt,
+    FmtCheck,
+    Clippy,
+    Test,
+    Nextest,
+    Bench,
+    Coverage,
+    Crap,
+    Verify,
+}
+
+impl Operation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Build => "build",
+            Self::Clean => "clean",
+            Self::Run => "run",
+            Self::Fmt | Self::FmtCheck => "fmt",
+            Self::Clippy => "clippy",
+            Self::Test => "test",
+            Self::Nextest => "nextest",
+            Self::Bench => "bench",
+            Self::Coverage | Self::Crap => "llvm-cov",
+            Self::Verify => "verify",
+        }
+    }
+
+    fn initial_args(self) -> Vec<String> {
+        let mut args = vec![self.name().into()];
+        match self {
+            Operation::Nextest => args.push("run".into()),
+            Operation::Coverage => args.extend(["--json".into(), "--summary-only".into()]),
+            _ => {}
+        }
+        if self.diagnostics() {
+            args.push("--message-format=json".into());
+        }
+        if self == Operation::FmtCheck {
+            args.push("--check".into());
+        }
+        args
+    }
+    fn diagnostics(self) -> bool {
+        matches!(
+            self,
+            Self::Check | Self::Build | Self::Run | Self::Clippy | Self::Test | Self::Bench
+        )
+    }
+}
+
+fn selected_packages(data: &Value, exclude: &[String]) -> Result<Vec<String>, String> {
+    let names: Vec<_> = data["packages"]
+        .as_array()
+        .ok_or("Missing packages")?
+        .iter()
+        .filter_map(|pkg| pkg["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    if exclude.iter().any(|name| !names.contains(name)) {
+        return Err("verify requires exact workspace package names in exclude".into());
+    }
+    let selected: Vec<_> = names
+        .into_iter()
+        .filter(|name| !exclude.contains(name))
+        .collect();
+    if selected.is_empty() {
+        return Err("No packages selected".into());
+    }
+    Ok(selected)
+}
+
+impl Check {
+    fn stage_options(&self, operation: Operation) -> Self {
+        let mut options = self.clone();
+        options.continue_on_failure = false;
+        options.crap = false;
+        options.deny_warnings &= operation == Operation::Clippy;
+        if operation != Operation::Test {
+            options.test_filter = None;
+        }
+        if operation == Operation::FmtCheck {
+            options.exclude.clear();
+            options.features.clear();
+            options.all_features = false;
+            options.no_default_features = false;
+            options.all_targets = false;
+            options.locked = false;
+            options.offline = false;
+            options.frozen = false;
+            options.target = None;
+            options.profile = None;
+        }
+        options
+    }
+    fn validate_options(&self, operation: Operation) -> Result<(), String> {
+        self.verify_options(operation)?;
+        self.test_options(operation)?;
+        self.program_options(operation)?;
+        self.run_target(operation)?;
+        self.selection()?;
+        Ok(())
+    }
+    fn verify_options(&self, operation: Operation) -> Result<(), String> {
+        if self.crap && (operation != Operation::Verify || self.test_filter.is_some()) {
+            return Err("crap requires cargo_verify with an unfiltered test suite".into());
+        }
+        if self.continue_on_failure && operation != Operation::Verify {
+            return Err("continue_on_failure requires cargo_verify".into());
+        }
+        Ok(())
+    }
+    fn test_options(&self, operation: Operation) -> Result<(), String> {
+        if let Some(filter) = &self.test_filter
+            && (!matches!(
+                operation,
+                Operation::Test | Operation::Nextest | Operation::Bench | Operation::Verify
+            ) || filter.is_empty()
+                || filter.starts_with('-')
+                || filter.contains('\0'))
+        {
+            return Err("Invalid test_filter for this operation".into());
+        }
+        Ok(())
+    }
+    fn program_options(&self, operation: Operation) -> Result<(), String> {
+        if operation != Operation::Run
+            && (!self.program_args.is_empty() || self.bin.is_some() || self.example.is_some())
+        {
+            return Err("program_args, bin and example require cargo_run".into());
+        }
+        if self.bin.is_some() && self.example.is_some() {
+            return Err("Choose bin or example".into());
+        }
+        Ok(())
+    }
+    fn run_target(&self, operation: Operation) -> Result<(), String> {
+        if operation == Operation::Run
+            && (self.workspace || self.all_targets || self.packages.len() > 1)
+        {
+            return Err("run requires a single runnable target".into());
+        }
+        if self.deny_warnings && !matches!(operation, Operation::Clippy | Operation::Verify) {
+            return Err("deny_warnings requires cargo_clippy".into());
+        }
+        Ok(())
+    }
+    fn selection(&self) -> Result<(), String> {
+        if self.workspace && !self.packages.is_empty() {
+            return Err("Choose workspace or packages".into());
+        }
+        if !self.workspace && !self.exclude.is_empty() {
+            return Err("exclude requires workspace".into());
+        }
+        if self.all_features && (!self.features.is_empty() || self.no_default_features) {
+            return Err("all_features conflicts with explicit feature selection".into());
+        }
+        Ok(())
+    }
+    fn push_flags(&self, operation: Operation, args: &mut Vec<String>) {
+        for (enabled, flag) in [
+            (
+                self.workspace,
+                if matches!(operation, Operation::Fmt | Operation::FmtCheck) {
+                    "--all"
+                } else {
+                    "--workspace"
+                },
+            ),
+            (self.all_features, "--all-features"),
+            (self.no_default_features, "--no-default-features"),
+            (self.all_targets, "--all-targets"),
+            (self.locked, "--locked"),
+            (self.offline, "--offline"),
+            (self.frozen, "--frozen"),
+        ] {
+            if enabled {
+                args.push(flag.into());
+            }
+        }
+    }
+    fn validate_value(flag: &str, value: &str) -> Result<(), String> {
+        if value.trim().is_empty() || value.starts_with('-') || value.contains('\0') {
+            return Err(format!("Invalid value for {flag}"));
+        }
+        Ok(())
+    }
+    fn push_values(&self, operation: Operation, args: &mut Vec<String>) -> Result<(), String> {
+        for (flag, values) in [
+            ("--package", self.packages.as_slice()),
+            ("--exclude", self.exclude.as_slice()),
+            ("--features", self.features.as_slice()),
+            ("--target", self.target.as_slice()),
+            (
+                if operation == Operation::Nextest {
+                    "--cargo-profile"
+                } else {
+                    "--profile"
+                },
+                self.profile.as_slice(),
+            ),
+            ("--bin", self.bin.as_slice()),
+            ("--example", self.example.as_slice()),
+        ] {
+            for value in values {
+                Self::validate_value(flag, value)?;
+                args.push(format!("{flag}={value}"));
+            }
+        }
+        Ok(())
+    }
+    fn validate_flags(operation: Operation, args: &[String]) -> Result<(), String> {
+        let supported = match operation {
+            Operation::Fmt | Operation::FmtCheck => Some(&["--all", "--check", "--package"][..]),
+            Operation::Clean => Some(
+                &[
+                    "--package",
+                    "--target",
+                    "--profile",
+                    "--locked",
+                    "--offline",
+                    "--frozen",
+                ][..],
+            ),
+            _ => None,
+        };
+        if let Some(supported) = supported {
+            for arg in &args[1..] {
+                let flag = arg.split('=').next().unwrap();
+                if !supported.contains(&flag) {
+                    return Err(format!("{flag} is unsupported for {}", operation.name()));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn append_runner_args(&self, operation: Operation, command: &mut Command) {
+        if operation == Operation::Run {
+            command.arg("--").args(&self.program_args);
+        } else if operation == Operation::Clippy && self.deny_warnings {
+            command.args(["--", "-D", "warnings"]);
+        }
+        if let Some(filter) = &self.test_filter {
+            command.arg(filter);
+        }
+    }
+
+    pub(crate) fn args(&self, operation: Operation) -> Result<Vec<String>, String> {
+        self.validate_options(operation)?;
+        let mut args = operation.initial_args();
+        self.push_flags(operation, &mut args);
+        self.push_values(operation, &mut args)?;
+        Self::validate_flags(operation, &args)?;
+        Ok(args)
+    }
+}
+
+#[derive(Clone)]
+pub struct Roots(Vec<PathBuf>);
+
+impl Roots {
+    pub fn new(paths: Vec<PathBuf>) -> Result<Self, String> {
+        let mut roots = vec![];
+        for path in paths {
+            let root = canonical(&path)?;
+            if !root.is_dir() {
+                return Err("Root must be a directory".into());
+            }
+            roots.push(root);
+        }
+        Ok(Self(roots))
+    }
+
+    pub(crate) fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
+        let path = canonical(path)?;
+        if !self.0.iter().any(|root| path.starts_with(root)) {
+            return Err("Path outside authorized roots".into());
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn prepare(&self, p: &mut Project) -> Result<(), String> {
+        if !p.directory.is_absolute() {
+            return Err("directory must be absolute".into());
+        }
+        p.directory = self.resolve(&p.directory)?;
+        if !p.directory.is_dir() {
+            return Err("Expected a directory".into());
+        }
+        p.validate_environment()?;
+        Ok(())
+    }
+
+    pub(crate) fn manifest(&self, p: &Project) -> Result<PathBuf, String> {
+        let path = match &p.manifest_path {
+            Some(path) => p.directory.join(path),
+            None => p
+                .directory
+                .ancestors()
+                .take_while(|dir| self.0.iter().any(|root| dir.starts_with(root)))
+                .map(|dir| dir.join("Cargo.toml"))
+                .find(|path| path.is_file())
+                .ok_or("No Cargo.toml under authorized roots")?,
+        };
+        let path = self.resolve(&path)?;
+        if !path.is_file() || path.file_name() != Some("Cargo.toml".as_ref()) {
+            return Err("Expected a Cargo.toml file".into());
+        }
+        Ok(path)
+    }
+
+    pub async fn versions(&self, mut p: Project) -> Result<Value, String> {
+        self.prepare(&mut p)?;
+        if p.manifest_path.is_some() {
+            self.manifest(&p)?;
+        }
+        let mut versions = json!({});
+        for name in ["cargo", "rustc"] {
+            let out = p
+                .command(name)
+                .arg("--version")
+                .output()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+            versions[name] = json!(String::from_utf8_lossy(&out.stdout).trim());
+        }
+        Ok(versions)
+    }
+
+    fn validate_members(&self, data: &Value) -> Result<(), String> {
+        self.resolve(Path::new(
+            data["workspace_root"]
+                .as_str()
+                .ok_or("Missing workspace root")?,
+        ))?;
+        for member in data["packages"].as_array().ok_or("Missing packages")? {
+            self.resolve(Path::new(
+                member["manifest_path"].as_str().ok_or("Missing manifest")?,
+            ))?;
+        }
+        Ok(())
+    }
+    pub(crate) async fn inspect(&self, p: &Project, manifest: &Path) -> Result<Value, String> {
+        let out = p
+            .command("cargo")
+            .args([
+                "metadata",
+                "--format-version=1",
+                "--no-deps",
+                "--manifest-path",
+            ])
+            .arg(manifest)
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+        let data: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        self.validate_members(&data)?;
+        Ok(data)
+    }
+
+    pub async fn metadata(&self, mut p: Project, compact: bool) -> Result<Value, String> {
+        self.prepare(&mut p)?;
+        let data = self.inspect(&p, &self.manifest(&p)?).await?;
+        if !compact {
+            return Ok(data);
+        }
+        let members: Vec<_> = data["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pkg| json!({"name": pkg["name"], "manifest_path": pkg["manifest_path"]}))
+            .collect();
+        Ok(
+            json!({"root": data["workspace_root"], "target_directory": data["target_directory"], "members": members}),
+        )
+    }
+
+    pub fn validate(&self, check: &mut Check, operation: Operation) -> Result<(), String> {
+        check.args(operation)?;
+        self.prepare(&mut check.project)?;
+        self.manifest(&check.project)?;
+        Ok(())
+    }
+
+    pub async fn execute(
+        &self,
+        check: Check,
+        directory: PathBuf,
+        operation: Operation,
+    ) -> Result<Value, String> {
+        if operation == Operation::Verify {
+            return self.verify(check, &directory).await;
+        }
+        self.execute_stage(check, directory, operation).await
+    }
+
+    fn clean_target(&self, metadata: &Value) -> Result<PathBuf, String> {
+        let target = Path::new(
+            metadata["target_directory"]
+                .as_str()
+                .ok_or("Missing target directory")?,
+        );
+        let workspace = self.resolve(Path::new(
+            metadata["workspace_root"]
+                .as_str()
+                .ok_or("Missing workspace root")?,
+        ))?;
+        let expected = workspace.join("target");
+        if target != expected
+            || target.is_symlink()
+            || target.join("Cargo.toml").exists()
+            || target.join(".git").exists()
+            || self.0.iter().any(|root| root.starts_with(target))
+        {
+            return Err("Refusing to clean outside a dedicated workspace target".into());
+        }
+        Ok(expected)
+    }
+    async fn measure_crap(
+        &self,
+        check: &Check,
+        manifest: &Path,
+        args: Vec<String>,
+        directory: PathBuf,
+    ) -> Result<Value, String> {
+        let p = &check.project;
+        let root = manifest.parent().ok_or("Missing project directory")?;
+        let baseline = root.join("tools/crap/baseline.json");
+        let baseline = if baseline.try_exists().map_err(|e| e.to_string())? {
+            Some(self.resolve(&baseline)?)
+        } else {
+            None
+        };
+        let mut coverage = p.coverage_command();
+        coverage.args(args).arg("--manifest-path").arg(manifest);
+        if !check.all_targets {
+            coverage.arg("--all-targets");
+        }
+        crate::crap::measure(coverage, p.command("cargo"), root, directory, baseline)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn execute_stage(
+        &self,
+        check: Check,
+        directory: PathBuf,
+        operation: Operation,
+    ) -> Result<Value, String> {
+        let args = check.args(operation)?;
+        let p = &check.project;
+        let manifest = self.manifest(p)?;
+        let metadata = self.inspect(p, &manifest).await?;
+        if operation == Operation::Crap {
+            return self.measure_crap(&check, &manifest, args, directory).await;
+        }
+        let mut command = p.stage_command(operation, args, &manifest, &directory)?;
+        if operation == Operation::Clean {
+            let resolved = self.clean_target(&metadata)?;
+            command.arg("--target-dir").arg(resolved);
+        }
+        check.append_runner_args(operation, &mut command);
+        let out = crate::jobs::run(command).await.map_err(|e| e.to_string())?;
+        Self::stage_result(directory, operation, out).await
+    }
+    async fn stage_result(
+        directory: PathBuf,
+        operation: Operation,
+        out: std::process::ExitStatus,
+    ) -> Result<Value, String> {
+        let mut result = tokio::task::spawn_blocking(move || {
+            let mut result = crate::diagnostics::summarize(
+                std::fs::File::open(directory.join("stdout"))?,
+                std::fs::File::open(directory.join("stderr"))?,
+                !out.success(),
+            )?;
+            crate::testing::summarize(operation, &directory, &mut result)?;
+            Ok::<_, std::io::Error>(result)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+        result["status"] = json!(if out.success() { "succeeded" } else { "failed" });
+        result["exit_code"] = json!(out.code());
+
+        result["logs_available"] = json!(true);
+        Ok(result)
+    }
+
+    async fn verify_options(&self, check: &Check, operation: Operation) -> Result<Check, String> {
+        let mut options = check.stage_options(operation);
+        if operation == Operation::FmtCheck && !check.exclude.is_empty() {
+            let data = self.metadata(check.project.clone(), false).await?;
+            options.workspace = false;
+            options.packages = selected_packages(&data, &check.exclude)?;
+        }
+        Ok(options)
+    }
+
+    async fn verify(&self, check: Check, directory: &Path) -> Result<Value, String> {
+        let mut stages = Vec::new();
+        let mut passed = true;
+        for (stage, operation) in [
+            ("fmt", Operation::FmtCheck),
+            ("clippy", Operation::Clippy),
+            (
+                "test",
+                if check.crap {
+                    Operation::Crap
+                } else {
+                    Operation::Test
+                },
+            ),
+        ] {
+            if !passed && !check.continue_on_failure {
+                stages.push(json!({"name":stage,"status":"skipped"}));
+                continue;
+            }
+            let options = self.verify_options(&check, operation).await?;
+            let path = directory.join(stage);
+            std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+            let result = self
+                .execute_stage(options, path, operation)
+                .await
+                .unwrap_or_else(|error| json!({"status":"failed","error":error}));
+            passed &= result["status"] == "succeeded";
+            let summary = stage_summary(stage, &result);
+            stages.push(summary);
+        }
+        Ok(json!({"status":if passed {"succeeded"} else {"failed"}, "stages":stages}))
+    }
+}
+
+fn stage_summary(stage: &str, result: &Value) -> Value {
+    let mut summary = json!({"name":stage,"status":result["status"]});
+    for key in [
+        "exit_code",
+        "summary",
+        "tests",
+        "logs_available",
+        "error",
+        "warnings",
+        "max_warnings",
+        "top",
+        "threshold",
+        "stage",
+    ] {
+        if let Some(value) = result.get(key) {
+            summary[key] = value.clone();
+        }
+    }
+    summary
+}
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+impl Project {
+    fn stage_command(
+        &self,
+        operation: Operation,
+        args: Vec<String>,
+        manifest: &Path,
+        directory: &Path,
+    ) -> Result<Command, String> {
+        let stdout = std::fs::File::create(directory.join("stdout")).map_err(|e| e.to_string())?;
+        let stderr = std::fs::File::create(directory.join("stderr")).map_err(|e| e.to_string())?;
+        let mut command = if operation == Operation::Coverage {
+            self.coverage_command()
+        } else {
+            self.command("cargo")
+        };
+        command.env("CARGO_TERM_COLOR", "never");
+        command
+            .args(args)
+            .arg("--manifest-path")
+            .arg(manifest)
+            .stdout(stdout)
+            .stderr(stderr);
+        Ok(command)
+    }
+    fn validate_environment(&self) -> Result<(), String> {
+        if let Some(name) = &self.toolchain
+            && (name.is_empty()
+                || name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+        {
+            return Err("Invalid toolchain name".into());
+        }
+        for (key, value) in &self.env {
+            if !ALLOWED_ENV.contains(&key.as_str()) || value.contains('\0') {
+                return Err(format!("Unsupported environment setting: {key}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn coverage_command(&self) -> Command {
+        let stale = ["LLVM_COV", "LLVM_PROFDATA"].iter().any(|key| {
+            std::env::var_os(key)
+                .is_some_and(|path| Path::new(&path).is_absolute() && !Path::new(&path).is_file())
+        });
+        if stale && on_path("rustup") {
+            let mut command = self.command("rustup");
+            command
+                .args([
+                    "run",
+                    self.toolchain.as_deref().unwrap_or("stable"),
+                    "cargo",
+                ])
+                .env_remove("LLVM_COV")
+                .env_remove("LLVM_PROFDATA");
+            return command;
+        }
+        self.command("cargo")
+    }
+
+    pub(crate) fn command(&self, name: &str) -> Command {
+        let mut cmd = Command::new(name);
+        cmd.current_dir(&self.directory)
+            .envs(&self.env)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(name) = &self.toolchain {
+            cmd.env("RUSTUP_TOOLCHAIN", name);
+        }
+        cmd
+    }
+}
+
+#[cfg(test)]
+#[path = "project_tests.rs"]
+mod tests;

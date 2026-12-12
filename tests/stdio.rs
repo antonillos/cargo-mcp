@@ -1,0 +1,333 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_antonillos-cargo-mcp");
+
+fn git(dir: &Path, args: &[&str]) {
+    assert!(
+        Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn project(dir: &Path, name: &str, source: &str) {
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n[features]\nci=[]\n"),
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), source).unwrap();
+}
+
+#[test]
+fn requires_root() {
+    assert!(!Command::new(BIN).output().unwrap().status.success());
+}
+
+#[test]
+fn worktrees_over_stdio() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().canonicalize().unwrap();
+    git(&a, &["init", "-q"]);
+    let other = tempfile::tempdir().unwrap();
+    let b = other.path().canonicalize().unwrap().join("other");
+    git(
+        &a,
+        &[
+            "worktree",
+            "add",
+            "--orphan",
+            "-b",
+            "second",
+            b.to_str().unwrap(),
+        ],
+    );
+    project(
+        &a,
+        "alpha",
+        r#"const _: () = assert!(env!("RUST_BACKTRACE").as_bytes()[0] == b'0');"#,
+    );
+    project(&b, "beta", "compile_error!(env!(\"RUST_BACKTRACE\"));");
+    let mut child = Command::new(BIN)
+        .arg("--root")
+        .arg(&a)
+        .arg("--root")
+        .arg(&b)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut receive = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }})).unwrap();
+    assert!(receive()["result"]["capabilities"]["tools"].is_object());
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})
+    )
+    .unwrap();
+    let list = receive();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 28);
+    let clean = tools.iter().find(|t| t["name"] == "cargo_clean").unwrap();
+    let fields = clean["inputSchema"]["properties"].as_object().unwrap();
+    assert!(fields.contains_key("directory"));
+    assert!(!fields.contains_key("features"));
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+    let mut call = |id: usize, name: &str, args: Value| {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":args}})
+        )
+        .unwrap();
+    };
+    call(
+        2,
+        "cargo_check",
+        json!({"directory":a,"features":["ci"],"offline":true,"env":{"RUST_BACKTRACE":"0"}}),
+    );
+    call(
+        3,
+        "cargo_check",
+        json!({"directory":b,"all_targets":true,"offline":true,"env":{"RUST_BACKTRACE":"1"}}),
+    );
+    let mut responses = [receive(), receive()];
+    responses.sort_by_key(|r| r["id"].as_u64().unwrap());
+    let [good, bad] = responses
+        .each_ref()
+        .map(|r| &r["result"]["structuredContent"]);
+    assert_eq!(good["status"], "succeeded", "{responses:?}");
+    assert_eq!(bad["status"], "failed", "{responses:?}");
+    assert_ne!(good["execution_id"], bad["execution_id"]);
+    assert_eq!(bad["diagnostics"][0]["message"], "1");
+    assert_eq!(bad["logs_available"], true);
+    call(
+        10,
+        "cargo_logs",
+        json!({
+            "execution_id":bad["execution_id"], "stream":"stdout"
+        }),
+    );
+    assert!(
+        receive()["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("compiler-message")
+    );
+    call(
+        11,
+        "cargo_logs",
+        json!({"execution_id":"../stdout","stream":"stdout"}),
+    );
+    assert!(receive()["error"].is_object());
+    call(
+        12,
+        "cargo_check",
+        json!({"directory":a,"background":true,"offline":true,"env":{"RUST_BACKTRACE":"0"}}),
+    );
+    let ticket = receive()["result"]["structuredContent"].clone();
+    assert_eq!(ticket["status"], "queued");
+    let request = json!({"execution_id":ticket["execution_id"]});
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        call(13, "cargo_status", request.clone());
+        let status = receive()["result"]["structuredContent"].clone();
+        if status["status"] == "succeeded" {
+            assert_eq!(status["exit_code"], 0);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline && status["status"] != "failed",
+            "{status}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    call(14, "cargo_cancel", request);
+    assert_eq!(
+        receive()["result"]["structuredContent"]["status"],
+        "succeeded"
+    );
+    call(15, "cargo_jobs", json!({}));
+    assert_eq!(
+        receive()["result"]["structuredContent"]["jobs"][0]["execution_id"],
+        ticket["execution_id"]
+    );
+    fs::write(
+        a.join("src/main.rs"),
+        "fn main(){println!(\"{}\",std::env::args().nth(1).unwrap());}",
+    )
+    .unwrap();
+    let options = json!({"directory":a,"env":{"RUST_BACKTRACE":"0"}});
+    for (id, name, expected) in [
+        (20, "cargo_fmt_check", "failed"),
+        (21, "cargo_fmt", "succeeded"),
+        (22, "cargo_fmt_check", "succeeded"),
+        (23, "cargo_build", "succeeded"),
+        (24, "cargo_clippy", "succeeded"),
+    ] {
+        call(id, name, options.clone());
+        let response = receive();
+        assert_eq!(
+            response["result"]["structuredContent"]["status"], expected,
+            "{response}"
+        );
+    }
+    let mut run = options.clone();
+    run["program_args"] = json!(["--example argument"]);
+    call(25, "cargo_run", run);
+    let response = receive();
+    let result = &response["result"]["structuredContent"];
+    assert_eq!(result["status"], "succeeded", "{response}");
+    assert!(!result.to_string().contains("--example argument"));
+    call(
+        26,
+        "cargo_logs",
+        json!({"execution_id":result["execution_id"],"stream":"stdout"}),
+    );
+    assert!(
+        receive()["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("--example argument")
+    );
+    fs::create_dir(a.join("tests")).unwrap();
+    fs::write(a.join("tests/smoke.rs"), "#[test]\nfn smoke() {}\n").unwrap();
+    call(
+        28,
+        "cargo_test",
+        json!({"directory":a,"test_filter":"smoke","env":{"RUST_BACKTRACE":"0"}}),
+    );
+    assert_eq!(
+        receive()["result"]["structuredContent"]["tests"]["passed"],
+        1
+    );
+    call(29, "cargo_bench", options.clone());
+    let response = receive();
+    assert_eq!(
+        response["result"]["structuredContent"]["status"], "succeeded",
+        "{response}"
+    );
+    let mut verify = options.clone();
+    verify["locked"] = json!(true);
+    verify["deny_warnings"] = json!(true);
+    call(30, "cargo_verify", verify.clone());
+    let response = receive();
+    let result = &response["result"]["structuredContent"];
+    assert_eq!(result["status"], "succeeded", "{response}");
+    assert_eq!(result["stages"][2]["tests"]["passed"], 1);
+    call(
+        31,
+        "cargo_logs",
+        json!({"execution_id":result["execution_id"],"stage":"test","stream":"stdout"}),
+    );
+    assert!(
+        receive()["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("compiler-artifact")
+    );
+    fs::write(a.join("tests/smoke.rs"), "#[test] fn smoke(){}\n").unwrap();
+    call(32, "cargo_verify", verify);
+    let response = receive();
+    let result = &response["result"]["structuredContent"];
+    assert_eq!(result["status"], "failed", "{response}");
+    assert_eq!(result["stages"][1]["status"], "skipped");
+    call(27, "cargo_clean", options);
+    let response = receive();
+    assert_eq!(
+        response["result"]["structuredContent"]["status"], "succeeded",
+        "{response}"
+    );
+    call(4, "cargo_workspace", json!({"directory":a}));
+    assert_eq!(
+        receive()["result"]["structuredContent"]["members"][0]["name"],
+        "alpha"
+    );
+    call(5, "cargo_metadata", json!({"directory":b}));
+    assert_eq!(
+        receive()["result"]["structuredContent"]["packages"][0]["name"],
+        "beta"
+    );
+    call(6, "cargo_toolchain", json!({"directory":a}));
+    assert!(receive()["result"]["structuredContent"]["rustc"].is_string());
+    call(7, "cargo_capabilities", json!({}));
+    assert!(receive()["result"]["structuredContent"]["optional_on_path"].is_object());
+    call(8, "cargo_check", json!({"directory":other.path()}));
+    assert!(receive()["error"].is_object());
+    call(
+        50,
+        "cargo_add",
+        json!({"directory":a,"path":b,"offline":true}),
+    );
+    let added = receive();
+    assert_eq!(
+        added["result"]["structuredContent"]["status"], "succeeded",
+        "{added}"
+    );
+    call(
+        51,
+        "cargo_tree",
+        json!({"directory":a,"depth":1,"offline":true}),
+    );
+    let tree = receive();
+    assert!(
+        tree["result"]["structuredContent"]["lines"]
+            .to_string()
+            .contains("beta"),
+        "{tree}"
+    );
+    call(
+        52,
+        "cargo_update",
+        json!({"directory":a,"dependencies":["beta"],"offline":true,"dry_run":true}),
+    );
+    let updated = receive();
+    assert_eq!(
+        updated["result"]["structuredContent"]["status"], "succeeded",
+        "{updated}"
+    );
+    call(
+        53,
+        "cargo_remove",
+        json!({"directory":a,"dependencies":["beta"],"offline":true}),
+    );
+    let removed = receive();
+    assert_eq!(
+        removed["result"]["structuredContent"]["status"], "succeeded",
+        "{removed}"
+    );
+    assert!(
+        !fs::read_to_string(a.join("Cargo.toml"))
+            .unwrap()
+            .contains("beta")
+    );
+    fs::write(b.join("Cargo.toml"), "[broken").unwrap();
+    call(9, "cargo_metadata", json!({"directory":b}));
+    assert!(receive()["error"].is_object());
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
