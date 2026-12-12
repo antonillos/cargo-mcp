@@ -30,6 +30,11 @@ cargo-mcp --help
 
 `cargo-mcp --version` prints the package version and the UTC build date as `YYYY.MM.DD.HH.MM`. Use the absolute executable path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
 
+Optional Cargo operations report the missing executable and how to make it
+available to the MCP client. The agent should offer to install the specific
+tool when needed, after checking whether it already exists outside the
+client's `PATH`.
+
 ## Connect a client
 
 Choose the absolute path to the executable and one or more trusted project roots. Repeat `--root` for additional roots, including any external directories containing Git worktrees. Every project tool takes an absolute `directory`; `manifest_path` optionally selects a specific Cargo.toml.

@@ -248,14 +248,21 @@ impl DependencyRequest {
         operation: DependencyOperation,
         directory: PathBuf,
     ) -> Result<Value, String> {
-        let args = self.args(operation)?;
         roots.prepare(&mut self.project)?;
         let manifest = roots.manifest(&self.project)?;
+        let args = self.available_args(operation)?;
         roots.inspect(&self.project, &manifest).await?;
         let command = self.command(&roots, operation, args, &manifest)?;
         run(command, &directory)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    fn available_args(&self, operation: DependencyOperation) -> Result<Vec<String>, String> {
+        if operation == DependencyOperation::Outdated {
+            crate::project::require_optional("cargo-outdated")?;
+        }
+        self.args(operation)
     }
 
     fn command(

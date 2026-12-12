@@ -10,6 +10,24 @@ use tokio::process::Command;
 
 pub const ALLOWED_ENV: &[&str] = &["CARGO_BUILD_JOBS", "CARGO_TERM_COLOR", "RUST_BACKTRACE"];
 
+pub(crate) fn require_optional(binary: &str) -> Result<(), String> {
+    if on_path(binary) {
+        return Ok(());
+    }
+    let alternative = optional_hint(binary);
+    Err(format!(
+        "{binary} is not on the MCP server PATH. If already installed, expose it to the client and restart it. Otherwise ask the user whether to install it with `cargo install {binary} --locked`.{alternative}"
+    ))
+}
+
+fn optional_hint(binary: &str) -> &'static str {
+    match binary {
+        "cargo-nextest" => " Use cargo_test for the standard runner.",
+        "cargo-llvm-cov" => " Coverage also requires the llvm-tools-preview Rust component.",
+        _ => "",
+    }
+}
+
 pub fn on_path(name: &str) -> bool {
     use std::fs;
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| {
@@ -112,6 +130,17 @@ impl Operation {
             Self::Bench => "bench",
             Self::Coverage | Self::Crap => "llvm-cov",
             Self::Verify => "verify",
+        }
+    }
+
+    fn require_optional_tools(self) -> Result<(), String> {
+        match self {
+            Self::Nextest => require_optional("cargo-nextest"),
+            Self::Coverage => require_optional("cargo-llvm-cov"),
+            Self::Crap => {
+                require_optional("cargo-llvm-cov").and_then(|()| require_optional("cargo-crap"))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -544,6 +573,7 @@ impl Roots {
         let args = check.args(operation)?;
         let p = &check.project;
         let manifest = self.manifest(p)?;
+        operation.require_optional_tools()?;
         let metadata = self.inspect(p, &manifest).await?;
         if operation == Operation::Crap {
             return self.measure_crap(&check, &manifest, args, directory).await;

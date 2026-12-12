@@ -1,4 +1,5 @@
 use super::*;
+use crate::project::on_path;
 use std::fs;
 
 #[test]

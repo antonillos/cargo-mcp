@@ -190,3 +190,13 @@ async fn coverage_setup_propagates_launch_failure_with_or_without_budget() {
         assert!(root.join("stderr").exists());
     }
 }
+
+#[test]
+fn missing_optional_tool_suggests_installation() {
+    let binary = "cargo-mcp-test-missing-executable";
+    let message = super::require_optional(binary).unwrap_err();
+    assert!(message.contains("ask the user"));
+    assert!(message.contains(&format!("cargo install {binary} --locked")));
+    assert!(super::optional_hint("cargo-nextest").contains("cargo_test"));
+    assert!(super::optional_hint("cargo-llvm-cov").contains("llvm-tools-preview"));
+}

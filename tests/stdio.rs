@@ -347,3 +347,60 @@ fn worktrees_over_stdio() {
     drop(input);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn optional_tools_validate_directory_before_reporting_availability() {
+    let allowed = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    project(allowed.path(), "allowed", "");
+    project(outside.path(), "outside", "");
+    let mut child = Command::new(BIN)
+        .arg("--root")
+        .arg(allowed.path())
+        .env("PATH", allowed.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }})).unwrap();
+    assert!(replies.next().unwrap().unwrap().contains("\"result\""));
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    for (name, binary) in [
+        ("cargo_nextest", "cargo-nextest"),
+        ("cargo_coverage", "cargo-llvm-cov"),
+        ("cargo_crap", "cargo-llvm-cov"),
+        ("cargo_outdated", "cargo-outdated"),
+        ("cargo_audit", "cargo-audit"),
+        ("cargo_deny", "cargo-deny"),
+    ] {
+        for (root, expected) in [
+            (outside.path(), "outside authorized roots".to_owned()),
+            (allowed.path(), format!("cargo install {binary} --locked")),
+        ] {
+            writeln!(
+                input,
+                "{}",
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":{"directory":root}}
+                })
+            )
+            .unwrap();
+            let response = replies.next().unwrap().unwrap();
+            assert!(
+                response.to_lowercase().contains(&expected),
+                "{name}: {response}"
+            );
+        }
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

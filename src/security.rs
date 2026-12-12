@@ -1,6 +1,6 @@
 use crate::{
     jobs,
-    project::{Project, Roots, on_path},
+    project::{Project, Roots, require_optional},
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -62,8 +62,7 @@ impl Request {
         tool: Tool,
         directory: PathBuf,
     ) -> Result<Value, String> {
-        roots.prepare(&mut self.project)?;
-        let manifest = roots.manifest(&self.project)?;
+        let manifest = self.prepare(&roots, tool)?;
         let data = roots.inspect(&self.project, &manifest).await?;
         let root = Path::new(
             data["workspace_root"]
@@ -74,6 +73,16 @@ impl Request {
         launch(command, tool, directory)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    fn prepare(&mut self, roots: &Roots, tool: Tool) -> Result<PathBuf, String> {
+        roots.prepare(&mut self.project)?;
+        let manifest = roots.manifest(&self.project)?;
+        require_optional(match tool {
+            Tool::Audit => "cargo-audit",
+            Tool::Deny => "cargo-deny",
+        })?;
+        Ok(manifest)
     }
 
     fn configure_audit(
@@ -103,11 +112,8 @@ impl Request {
         manifest: &Path,
     ) -> Result<Command, String> {
         let mut command = self.project.command("cargo");
-        let binary = match tool {
-            Tool::Audit => {
-                self.configure_audit(&mut command, roots, root)?;
-                "cargo-audit"
-            }
+        match tool {
+            Tool::Audit => self.configure_audit(&mut command, roots, root)?,
             Tool::Deny => {
                 command
                     .args(["deny", "--format", "json", "--locked", "--manifest-path"])
@@ -117,11 +123,7 @@ impl Request {
                     command.arg("--disable-fetch");
                 }
                 command.args(self.checks.iter().map(Policy::name));
-                "cargo-deny"
             }
-        };
-        if !on_path(binary) {
-            return Err(format!("Missing optional executable: {binary}"));
         }
         Ok(command)
     }
