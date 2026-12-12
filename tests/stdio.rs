@@ -212,6 +212,28 @@ fn worktrees_over_stdio() {
             "{response}"
         );
     }
+    let fmt_options = json!({"directory":a,"packages":["alpha"],"env":{"RUST_BACKTRACE":"0"}});
+    let main_file = a.join("src/main.rs");
+    let formatted = fs::read(&main_file).unwrap();
+    fs::write(&main_file, "fn main(){}\n").unwrap();
+    call(35, "cargo_fmt_check", fmt_options.clone());
+    let direct = receive();
+    let direct = &direct["result"]["structuredContent"];
+    assert_eq!(direct["status"], "failed", "{direct}");
+    assert_eq!(
+        direct["format_context"]["manifest_path"],
+        json!(a.join("Cargo.toml"))
+    );
+    assert_eq!(direct["format_context"]["scope"], "packages");
+    assert_eq!(direct["format_context"]["packages"], json!(["alpha"]));
+    assert!(direct["format_context"]["requested_toolchain"].is_null());
+    call(36, "cargo_verify", fmt_options);
+    let verify = receive();
+    let fmt = &verify["result"]["structuredContent"]["stages"][0];
+    assert_eq!(fmt["status"], direct["status"], "{verify}");
+    assert_eq!(fmt["format_context"], direct["format_context"]);
+    fs::write(main_file, formatted).unwrap();
+
     let mut run = options.clone();
     run["program_args"] = json!(["--example argument"]);
     call(25, "cargo_run", run);

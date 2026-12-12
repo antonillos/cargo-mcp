@@ -85,6 +85,11 @@ Queries return compact reports. Long-running commands accept `background: true` 
 | Outdated | `cargo-outdated` |
 | Security | `cargo-audit` and `cargo-deny` |
 
+Formatting failures include `format_context` with the resolved manifest,
+selection scope, up to 16 selected package names, the total package count, and
+the requested toolchain. The full formatting diff remains available through
+`cargo_logs`. For `cargo_verify`, read the `fmt` stage.
+
 Install optional Cargo tools on the server's PATH. For this project's pinned CI versions and CRAP budget see [the verification workflow](.github/workflows/verify.yml) and [the baseline](tools/crap/baseline.json).
 
 `cargo_clean` requires the workspace's own `target` directory. Dedicate this directory to build artifacts. `cargo_verify` accepts exact workspace member names in `exclude`.

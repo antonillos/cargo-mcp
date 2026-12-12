@@ -189,6 +189,32 @@ fn selected_packages(data: &Value, exclude: &[String]) -> Result<Vec<String>, St
 }
 
 impl Check {
+    fn add_format_failure_context(
+        &self,
+        operation: Operation,
+        manifest: &Path,
+        result: &mut Value,
+    ) {
+        if !matches!(operation, Operation::Fmt | Operation::FmtCheck)
+            || result["status"] != "failed"
+        {
+            return;
+        }
+        let scope = match (self.workspace, self.packages.is_empty()) {
+            (true, _) => "workspace",
+            (false, true) => "default",
+            (false, false) => "packages",
+        };
+        let packages: Vec<_> = self.packages.iter().take(16).collect();
+        result["format_context"] = json!({
+            "manifest_path": manifest,
+            "scope": scope,
+            "packages": packages,
+            "package_count": self.packages.len(),
+            "requested_toolchain": self.project.toolchain,
+        });
+    }
+
     fn stage_options(&self, operation: Operation) -> Self {
         let mut options = self.clone();
         options.continue_on_failure = false;
@@ -585,7 +611,9 @@ impl Roots {
         }
         check.append_runner_args(operation, &mut command);
         let out = crate::jobs::run(command).await.map_err(|e| e.to_string())?;
-        Self::stage_result(directory, operation, out).await
+        let mut result = Self::stage_result(directory, operation, out).await?;
+        check.add_format_failure_context(operation, &manifest, &mut result);
+        Ok(result)
     }
     async fn stage_result(
         directory: PathBuf,
@@ -663,6 +691,7 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
         "summary",
         "tests",
         "logs_available",
+        "format_context",
         "error",
         "warnings",
         "max_warnings",
