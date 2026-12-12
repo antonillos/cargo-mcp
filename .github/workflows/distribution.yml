@@ -10,13 +10,13 @@ jobs:
         include:
           - runner: ubuntu-24.04
             platform: linux-x86_64
-            binary: antonillos-cargo-mcp
+            binary: cargo-mcp
           - runner: macos-15
             platform: macos-arm64
-            binary: antonillos-cargo-mcp
+            binary: cargo-mcp
           - runner: windows-2025
             platform: windows-x86_64
-            binary: antonillos-cargo-mcp.exe
+            binary: cargo-mcp.exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -27,9 +27,9 @@ jobs:
       - run: cargo +stable build --release --locked
       - run: ./target/release/${{ matrix.binary }} --help
       - if: runner.os != 'Windows'
-        run: tar -czf binary.tar.gz -C target/release antonillos-cargo-mcp
+        run: tar -czf binary.tar.gz -C target/release cargo-mcp
       - uses: actions/upload-artifact@v4
         with:
-          name: antonillos-cargo-mcp-${{ matrix.platform }}
-          path: ${{ runner.os == 'Windows' && 'target/release/antonillos-cargo-mcp.exe' || 'binary.tar.gz' }}
+          name: cargo-mcp-${{ matrix.platform }}
+          path: ${{ runner.os == 'Windows' && 'target/release/cargo-mcp.exe' || 'binary.tar.gz' }}
           if-no-files-found: error

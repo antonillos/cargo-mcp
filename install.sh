@@ -3,10 +3,10 @@ set -euo pipefail
 
 script_dir="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${PREFIX:-$HOME/.local}"
-bin_dir="${BIN_DIR:-${prefix}/bin}"
-share_dir="${SHARE_DIR:-${prefix}/share/antonillos-cargo-mcp}"
+bin_dir="${BIN_DIR:-${prefix}/libexec/cargo-mcp}"
+share_dir="${SHARE_DIR:-${prefix}/share/cargo-mcp}"
 target_dir="${script_dir}/target"
-binary="antonillos-cargo-mcp"
+binary="cargo-mcp"
 case "${OSTYPE:-}" in
   msys*|cygwin*) binary="${binary}.exe" ;;
 esac
@@ -27,7 +27,7 @@ done
 
 source_binary="${target_dir}/release/${binary}"
 if [[ "${build}" == true ]]; then
-  printf 'Building current antonillos-cargo-mcp sources...\n'
+  printf 'Building current cargo-mcp sources...\n'
   (cd -- "${script_dir}" && cargo build --locked --release --target-dir "${target_dir}")
 else
   printf 'Reusing %s without checking source freshness.\n' "${source_binary}" >&2
@@ -37,9 +37,9 @@ if [[ ! -x "${source_binary}" ]]; then
   exit 1
 fi
 
-skill_dir="${share_dir}/skills/antonillos-cargo-mcp"
+skill_dir="${share_dir}/skills/cargo-mcp"
 if [[ "${install_skill}" == true ]]; then
-  skill_dir="${SKILLS_DIR:-$HOME/.agents/skills}/antonillos-cargo-mcp"
+  skill_dir="${SKILLS_DIR:-$HOME/.agents/skills}/cargo-mcp"
   if [[ -e "$skill_dir" || -L "$skill_dir" ]]; then
     printf 'Refusing to overwrite %s\n' "$skill_dir" >&2
     exit 1
@@ -50,6 +50,6 @@ pending="$(mktemp "${bin_dir}/.${binary}.XXXXXX")"
 trap 'rm -f -- "${pending}"' EXIT
 install -m 755 -- "${source_binary}" "${pending}"
 "${pending}" --help >/dev/null
-install -m 644 -- "${script_dir}/skills/antonillos-cargo-mcp/SKILL.md" "${skill_dir}/SKILL.md"
+install -m 644 -- "${script_dir}/skills/cargo-mcp/SKILL.md" "${skill_dir}/SKILL.md"
 mv -f -- "${pending}" "${bin_dir}/${binary}"
 printf 'Installed binary: %s\nInstalled skill: %s\n' "${bin_dir}/${binary}" "${skill_dir}/SKILL.md"

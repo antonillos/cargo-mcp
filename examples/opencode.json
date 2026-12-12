@@ -1,11 +1,11 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "antonillos-cargo-mcp": {
+    "cargo-mcp": {
       "type": "local",
       "enabled": true,
       "command": [
-        "/absolute/path/to/antonillos-cargo-mcp",
+        "/absolute/path/to/cargo-mcp",
         "--root",
         "/absolute/path/to/rust-project"
       ]

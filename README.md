@@ -1,4 +1,4 @@
-# antonillos-cargo-mcp
+# cargo-mcp
 
 A local MCP server for Rust development. It runs Cargo through stdio, returns compact reports, and keeps full command output available through paginated logs.
 
@@ -10,29 +10,29 @@ Install current stable Rust and Cargo. To build and install this checkout with B
 ./install.sh
 ```
 
-The installer rebuilds the release binary using Cargo.lock and installs it under `~/.local/bin`. It also copies the agent skill under `~/.local/share/antonillos-cargo-mcp/skills`. Set `PREFIX`, `BIN_DIR`, or `SHARE_DIR` to override the destinations. Run `./install.sh --no-build` to reuse a binary already in `target/release`. Re-run `./install.sh` after source changes and restart the MCP client to pick up the replacement binary.
+The installer rebuilds the release binary using Cargo.lock and installs it under `~/.local/libexec/cargo-mcp`. It also copies the agent skill under `~/.local/share/cargo-mcp/skills`. Set `PREFIX`, `BIN_DIR`, or `SHARE_DIR` to override the destinations. Run `./install.sh --no-build` to reuse a binary already in `target/release`. Re-run `./install.sh` after source changes and restart the MCP client to pick up the replacement binary.
 
 Cargo also supports installing the executable directly:
 
 ```sh
 cargo install --path . --locked
-antonillos-cargo-mcp --help
+~/.local/libexec/cargo-mcp/cargo-mcp --help
 ```
 
-The executable is named `antonillos-cargo-mcp`. Use its absolute path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
+The executable is named `cargo-mcp`. Use its absolute path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
 
 ## Connect a client
 
 Choose the absolute path to the executable and one or more trusted project roots. Repeat `--root` for additional roots, including any external directories containing Git worktrees. Every project tool takes an absolute `directory`; `manifest_path` optionally selects a specific Cargo.toml.
 
-- **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add antonillos-cargo-mcp -- /absolute/path/to/antonillos-cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+- **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **OpenCode** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Check the registration with `opencode mcp list`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
 
-Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. Register it under `antonillos-cargo-mcp` so it can coexist with another Cargo server.
+Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. If `cargo-mcp` is already registered, choose a distinct client alias and use the absolute executable path.
 
 Use `./install.sh --install-skill` to install directly into `~/.agents/skills` (override with `SKILLS_DIR`). Existing skill directories are protected. Unix distribution artifacts contain a tar.gz archive to preserve executable permissions.
 
-Install the [agent behavior skill](skills/antonillos-cargo-mcp/SKILL.md) as `~/.agents/skills/antonillos-cargo-mcp/SKILL.md` or `.agents/skills/antonillos-cargo-mcp/SKILL.md` at the consuming project root. Both clients support these locations. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills) · [OpenCode skills documentation](https://opencode.ai/docs/skills/)
+Install the [agent behavior skill](skills/cargo-mcp/SKILL.md) as `~/.agents/skills/cargo-mcp/SKILL.md` or `.agents/skills/cargo-mcp/SKILL.md` at the consuming project root. Both clients support these locations. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills) · [OpenCode skills documentation](https://opencode.ai/docs/skills/)
 
 Only authorize trusted project roots. Build scripts, proc macros, tests, and executable targets run with the MCP server's OS permissions. The root checks constrain project selection.
 

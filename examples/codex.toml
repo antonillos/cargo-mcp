@@ -1,3 +1,3 @@
-[mcp_servers.antonillos-cargo-mcp]
-command = "/absolute/path/to/antonillos-cargo-mcp"
+[mcp_servers.cargo-mcp]
+command = "/absolute/path/to/cargo-mcp"
 args = ["--root", "/absolute/path/to/rust-project"]

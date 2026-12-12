@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_antonillos-cargo-mcp");
+const BIN: &str = env!("CARGO_BIN_EXE_cargo-mcp");
 
 fn git(dir: &Path, args: &[&str]) {
     assert!(

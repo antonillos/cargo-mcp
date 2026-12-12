@@ -1,11 +1,11 @@
 ---
-name: antonillos-cargo-mcp
-description: Use the antonillos-cargo-mcp server to develop, test, verify, and maintain Rust projects with compact reports and paginated Cargo logs.
+name: cargo-mcp
+description: Use the cargo-mcp server to develop, test, verify, and maintain Rust projects with compact reports and paginated Cargo logs.
 ---
 
 # Cargo development with MCP
 
-- Use the tools from the `antonillos-cargo-mcp` server. Pass the absolute path to the intended checkout or worktree as `directory` on each project call. Use `manifest_path` for a specific member manifest. Keep every call within the configured roots.
+- Use the tools from the `cargo-mcp` server. Pass the absolute path to the intended checkout or worktree as `directory` on each project call. Use `manifest_path` for a specific member manifest. Keep every call within the configured roots.
 - Use `cargo_workspace` when you need member names. Use `cargo_metadata` when you need manifest, target, or dependency declaration details. Check `cargo_capabilities` once per session when selecting optional tooling.
 - Use `cargo_check` for a quick compile check and `cargo_test` with `test_filter` for focused feedback. Use `cargo_verify` for format check, Clippy, and tests in one job. Pass `locked: true` for CI parity when the project tracks Cargo.lock, and `deny_warnings: true` when required by project policy.
 - If the project uses CRAP and the coverage tools are available, use `cargo_verify` with `crap: true` and an unfiltered test suite to run coverage and CRAP in the same verification job. For a standalone measurement, use `cargo_crap`. Apply the project's CRAP baseline without raising its limit to clear a failure.
