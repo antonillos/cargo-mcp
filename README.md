@@ -28,7 +28,7 @@ cargo install --path . --locked
 cargo-mcp --help
 ```
 
-The executable is named `cargo-mcp`. Use its absolute path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
+`cargo-mcp --version` prints the package version and the UTC build date as `YYYY.MM.DD.HH.MM`. Use the absolute executable path in your MCP configuration. The manually triggered **Build distribution** workflow also produces binaries for Linux x86-64, macOS arm64, and Windows x86-64. The source checkout includes the agent skill and configuration templates.
 
 ## Connect a client
 

@@ -35,7 +35,13 @@ fn prints_version_without_root() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        concat!("cargo-mcp ", env!("CARGO_PKG_VERSION"))
+        concat!(
+            "cargo-mcp ",
+            env!("CARGO_PKG_VERSION"),
+            " (",
+            env!("CARGO_MCP_BUILD_DATE"),
+            ")"
+        )
     );
 }
 

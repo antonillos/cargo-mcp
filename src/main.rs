@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("CARGO_MCP_BUILD_DATE"), ")"),
     subcommand_negates_reqs = true,
     args_conflicts_with_subcommands = true
 )]
