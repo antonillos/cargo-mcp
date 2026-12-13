@@ -32,8 +32,21 @@ struct StatusQueries {
     throttled: u64,
 }
 
+impl StatusQueries {
+    fn reserve_snapshot(&mut self, waited: bool, throttled: bool) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        if let Some(deadline) = self.next_snapshot.filter(|deadline| *deadline > now) {
+            self.waits += u64::from(!waited);
+            self.throttled += u64::from(!throttled);
+            return Some(deadline);
+        }
+        self.next_snapshot = Some(now + Duration::from_secs(1));
+        None
+    }
+}
+
 struct Job {
-    queries: StatusQueries,
+    queries: Arc<Mutex<StatusQueries>>,
     id: String,
     state: watch::Receiver<Value>,
     stop: watch::Sender<bool>,
@@ -72,12 +85,13 @@ impl Registry {
             .iter()
             .rev()
             .map(|job| {
+                let queries = job.queries.lock().unwrap();
                 let state = job.state.borrow();
                 json!({"execution_id": job.id, "status": state["status"],
                     "status_queries": {
-                        "requests": job.queries.requests,
-                        "waits": job.queries.waits,
-                        "throttled": job.queries.throttled
+                        "requests": queries.requests,
+                        "waits": queries.waits,
+                        "throttled": queries.throttled
                     }
                 })
             })
@@ -108,35 +122,53 @@ impl Registry {
         {
             return Err("wait_seconds must be between 1 and 30".into());
         }
-        let (state, delay) = {
-            let mut jobs = self.jobs.lock().unwrap();
+        let (state, queries) = {
+            let jobs = self.jobs.lock().unwrap();
             let job = jobs
-                .iter_mut()
+                .iter()
                 .find(|job| job.id == request.execution_id)
                 .ok_or("Unknown or expired execution ID")?;
-            job.queries.requests += 1;
-            let snapshot = job.state.borrow();
-            if finished(&snapshot) {
-                return Ok(snapshot.clone());
-            }
-            let now = tokio::time::Instant::now();
-            let delay = if let Some(seconds) = request.wait_seconds {
-                Duration::from_secs(seconds)
-            } else if let Some(deadline) =
-                job.queries.next_snapshot.filter(|deadline| *deadline > now)
-            {
-                job.queries.throttled += 1;
-                deadline - now
-            } else {
-                job.queries.next_snapshot = Some(now + Duration::from_secs(1));
-                return Ok(snapshot.clone());
-            };
-            job.queries.waits += 1;
-            (job.state.clone(), delay)
+            (job.state.clone(), job.queries.clone())
         };
-        match tokio::time::timeout(delay, wait(state.clone())).await {
-            Ok(result) => result,
-            Err(_) => Ok(state.borrow().clone()),
+        queries.lock().unwrap().requests += 1;
+        let mut waited = false;
+        if let Some(seconds) = request.wait_seconds
+            && !finished(&state.borrow())
+        {
+            queries.lock().unwrap().waits += 1;
+            waited = true;
+            if let Ok(result) =
+                tokio::time::timeout(Duration::from_secs(seconds), wait(state.clone())).await
+            {
+                return result;
+            }
+        }
+        Self::status_snapshot(state, &queries, waited).await
+    }
+
+    async fn status_snapshot(
+        state: watch::Receiver<Value>,
+        queries: &Mutex<StatusQueries>,
+        mut waited: bool,
+    ) -> Result<Value, String> {
+        let mut throttled = false;
+        loop {
+            let deadline = {
+                let mut queries = queries.lock().unwrap();
+                let snapshot = state.borrow();
+                if finished(&snapshot) {
+                    return Ok(snapshot.clone());
+                }
+                let Some(deadline) = queries.reserve_snapshot(waited, throttled) else {
+                    return Ok(snapshot.clone());
+                };
+                waited = true;
+                throttled = true;
+                deadline
+            };
+            if let Ok(result) = tokio::time::timeout_at(deadline, wait(state.clone())).await {
+                return result;
+            }
         }
     }
 
@@ -200,7 +232,7 @@ impl Registry {
         let (updates, state) = watch::channel(queued.clone());
         let (stop, mut cancellation) = watch::channel(false);
         self.register(Job {
-            queries: StatusQueries::default(),
+            queries: Arc::default(),
             id: id.clone(),
             state: state.clone(),
             stop,

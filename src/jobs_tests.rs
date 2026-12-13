@@ -71,6 +71,19 @@ async fn cancel_queued_and_running_checks_and_enforce_timeout() {
     );
     assert!(a.is_err() && b.is_err());
     assert_eq!(registry.list()["jobs"][0]["status_queries"]["throttled"], 2);
+    let snapshot = || async {
+        assert_eq!(
+            registry.status(status(None)).await.unwrap()["status"],
+            "queued"
+        );
+        tokio::time::Instant::now()
+    };
+    let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(snapshot(), snapshot())
+    })
+    .await
+    .unwrap();
+    assert!(a.max(b) - a.min(b) >= Duration::from_secs(1));
     assert_eq!(
         registry.status(status(Some(1))).await.unwrap()["status"],
         "queued"
