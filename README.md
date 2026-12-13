@@ -117,6 +117,11 @@ Queries return compact reports. Long-running commands accept `background: true` 
 | Outdated | `cargo-outdated` |
 | Security | `cargo-audit` and `cargo-deny` |
 
+Both `cargo_fmt` and `cargo_fmt_check` accept an optional `style_edition`
+(`"2015"`, `"2018"`, `"2021"`, or `"2024"`). This overrides rustfmt's
+style edition for the call. Omit it to use the project's defaults. Use the
+same setting when applying and checking formatting.
+
 Formatting failures include `format_context` with the resolved manifest,
 selection scope, up to 16 selected package names, the total package count, and
 the requested toolchain. The full formatting diff remains available through

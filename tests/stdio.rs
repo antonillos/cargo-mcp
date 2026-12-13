@@ -232,6 +232,30 @@ fn worktrees_over_stdio() {
     let fmt = &verify["result"]["structuredContent"]["stages"][0];
     assert_eq!(fmt["status"], direct["status"], "{verify}");
     assert_eq!(fmt["format_context"], direct["format_context"]);
+    fs::write(&main_file, "use example::{item10, item2};\nfn main(){}\n").unwrap();
+    let style_options = json!({"directory":a,"style_edition":"2024"});
+    call(37, "cargo_fmt_check", style_options.clone());
+    assert_eq!(receive()["result"]["structuredContent"]["status"], "failed");
+    assert!(
+        fs::read_to_string(&main_file)
+            .unwrap()
+            .contains("item10, item2")
+    );
+    call(38, "cargo_fmt", style_options.clone());
+    assert_eq!(
+        receive()["result"]["structuredContent"]["status"],
+        "succeeded"
+    );
+    assert!(
+        fs::read_to_string(&main_file)
+            .unwrap()
+            .contains("item2, item10")
+    );
+    call(39, "cargo_fmt_check", style_options);
+    assert_eq!(
+        receive()["result"]["structuredContent"]["status"],
+        "succeeded"
+    );
     fs::write(main_file, formatted).unwrap();
 
     let mut run = options.clone();

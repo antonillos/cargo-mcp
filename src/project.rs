@@ -55,6 +55,18 @@ pub struct Project {
     env: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+enum StyleEdition {
+    #[serde(rename = "2015")]
+    Rust2015,
+    #[serde(rename = "2018")]
+    Rust2018,
+    #[serde(rename = "2021")]
+    Rust2021,
+    #[serde(rename = "2024")]
+    Rust2024,
+}
+
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
@@ -91,6 +103,8 @@ pub struct Check {
     all_targets: bool,
     target: Option<String>,
     profile: Option<String>,
+    /// Rustfmt style edition for this call. Defaults to the project's configuration.
+    style_edition: Option<StyleEdition>,
     #[serde(default)]
     locked: bool,
     #[serde(default)]
@@ -387,9 +401,27 @@ impl Check {
         if let Some(filter) = &self.test_filter {
             command.arg(filter);
         }
+        self.append_format_args(command);
+    }
+
+    fn append_format_args(&self, command: &mut Command) {
+        if let Some(edition) = self.style_edition {
+            let edition = match edition {
+                StyleEdition::Rust2015 => "2015",
+                StyleEdition::Rust2018 => "2018",
+                StyleEdition::Rust2021 => "2021",
+                StyleEdition::Rust2024 => "2024",
+            };
+            command.args(["--", "--style-edition", edition]);
+        }
     }
 
     pub(crate) fn args(&self, operation: Operation) -> Result<Vec<String>, String> {
+        if self.style_edition.is_some()
+            && !matches!(operation, Operation::Fmt | Operation::FmtCheck)
+        {
+            return Err("style_edition is only supported for fmt and fmt_check".into());
+        }
         self.validate_options(operation)?;
         let mut args = operation.initial_args();
         self.push_flags(operation, &mut args);

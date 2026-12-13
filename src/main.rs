@@ -67,6 +67,7 @@ fn check_schema(name: &str) -> serde_json::Map<String, Value> {
                 "deny_warnings" => matches!(name, "clippy" | "verify"),
                 "test_filter" => matches!(name, "test" | "nextest" | "bench" | "verify"),
                 "continue_on_failure" | "crap" => name == "verify",
+                "style_edition" => matches!(name, "fmt" | "fmt_check"),
                 _ if matches!(name, "fmt" | "fmt_check") => false,
                 "target" | "profile" | "locked" | "offline" | "frozen" => true,
                 "exclude" | "all_targets" => !matches!(name, "clean" | "run"),
