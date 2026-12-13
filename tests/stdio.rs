@@ -76,9 +76,15 @@ fn worktrees_over_stdio() {
     project(&b, "beta", "compile_error!(env!(\"RUST_BACKTRACE\"));");
     let config = other.path().join("opencode");
     fs::create_dir(&config).unwrap();
-    let path = config.join("opencode.json");
+    let path = config.join("opencode.jsonc");
     let exe = format!("cargo-mcp{}", std::env::consts::EXE_SUFFIX);
     let source = json!({"mcp":{"servers":{"local":{"command":[exe, "--root", a, "--root", a.join("removed")]}}}}).to_string();
+    let source = format!(
+        "// Keep this comment\n{{{},\n}}\n",
+        &source[1..source.len() - 1]
+    )
+    .replace("\"command\":[", "\"command\":[/* command note */");
+    fs::write(config.join("opencode.json"), "{}").unwrap();
     fs::write(&path, &source).unwrap();
     let output = Command::new(BIN)
         .env("XDG_CONFIG_HOME", other.path())
@@ -187,10 +193,14 @@ fn worktrees_over_stdio() {
     fs::write(&path, &source).unwrap();
     let applied = apply(&removed);
     assert!(applied.status.success(), "{applied:?}");
-    let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.starts_with("// Keep this comment\n"));
+    assert!(saved.ends_with(",\n}\n"));
+    assert!(saved.contains("/* command note */"));
+    assert!(saved.contains(&json!([exe, "--root", a, "--root", b]).to_string()[1..]));
     assert_eq!(
-        saved["mcp"]["servers"]["local"]["command"],
-        json!([exe, "--root", a, "--root", b])
+        fs::read_to_string(config.join("opencode.json")).unwrap(),
+        "{}"
     );
     assert!(!apply(&removed).status.success());
     call(

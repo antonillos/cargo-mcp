@@ -85,7 +85,7 @@ From the Rust project you want to authorize, run the command for your client. Ea
 ~/.local/libexec/cargo-mcp/cargo-mcp agent install opencode --root "$PWD"
 ```
 
-Registration is global with the alias `cargo-mcp`. Choose a fresh alias with `--name` if that name is already in use. Reinstall with just the new `--root` to extend an existing cargo-mcp registration. Existing roots and client settings (including Codex `env` and OpenCode `environment`) are preserved in `config.toml` and `opencode.json`. Edit JSONC registrations manually. Remove obsolete roots in the client configuration. An identical skill is left unchanged. Use `--force` to back up and replace a differing skill. Codex installs the skill under `~/.agents/skills`. OpenCode uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills`. Set `CARGO_MCP_SKILLS_DIR` to override the selected destination.
+Registration is global with the alias `cargo-mcp`. Choose a fresh alias with `--name` if that name is already in use. Reinstall with just the new `--root` to extend an existing cargo-mcp registration. Existing roots and client settings (including Codex `env` and OpenCode `environment`) are preserved in `config.toml` and `opencode.json`. For existing JSONC registrations, use the OpenCode preview and apply workflow below. Remove obsolete roots in the client configuration. An identical skill is left unchanged. Use `--force` to back up and replace a differing skill. Codex installs the skill under `~/.agents/skills`. OpenCode uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills`. Set `CARGO_MCP_SKILLS_DIR` to override the selected destination.
 
 - **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **OpenCode 2** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Start a session and call `cargo_capabilities` to verify the integration. On OpenCode 2.4.4, `opencode mcp list --standalone` can return an empty list during startup. Check again from a running session with `/mcps`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
@@ -117,8 +117,9 @@ preview from the installed binary.
 ~/.local/libexec/cargo-mcp/cargo-mcp agent plan opencode --root "$PWD"
 ```
 
-The preview checks the existing alias in `opencode.json` and shows the proposed
-argument addition. It reports up to 20 root issues and their total count.
+The preview looks for the existing alias in `opencode.json` and
+`opencode.jsonc`. If both files define the alias, resolve the duplicate before
+applying changes. The preview shows the proposed argument addition. It reports up to 20 root issues and their total count.
 Review missing or inaccessible roots before editing the registration.
 Both previews are read-only. To persist the reviewed addition, call
 `cargo_agent_apply` with the same `directory`, `name`, and returned `plan_id`.

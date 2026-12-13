@@ -99,8 +99,31 @@ fn validate_command(command: &str) -> Result<()> {
     Ok(())
 }
 
+#[path = "jsonc.rs"]
+mod jsonc;
+
+fn planning_path(name: &str) -> Result<PathBuf> {
+    let dir = opencode_config_directory()?;
+    let mut selected = None;
+    for file in ["opencode.json", "opencode.jsonc"] {
+        let path = dir.join(file);
+        if has_alias(&path, name)? && selected.replace(path).is_some() {
+            return Err("OpenCode alias is defined in both JSON and JSONC".into());
+        }
+    }
+    selected.ok_or_else(|| "OpenCode alias not found".into())
+}
+
+fn has_alias(path: &Path, name: &str) -> Result<bool> {
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let source = fs::read_to_string(path)?;
+    Ok(find_entry(&jsonc::mask(&source)?, name)?.is_some())
+}
+
 pub(super) fn plan(name: &str, directory: &Path) -> Result<serde_json::Value> {
-    let path = opencode_path()?.canonicalize()?;
+    let path = planning_path(name)?.canonicalize()?;
     preview(&path, &fs::read_to_string(&path)?, name, directory)
 }
 
@@ -143,7 +166,7 @@ pub(super) fn validate_decision(
 pub(super) fn apply(request: &super::Apply) -> Result<serde_json::Value> {
     let name = request.plan.name.as_deref().unwrap_or("cargo-mcp");
     super::validate_name(name)?;
-    let path = opencode_path()?.canonicalize()?;
+    let path = planning_path(name)?.canonicalize()?;
     let _lock = super::registration_lock(&path)?;
     let original = fs::read_to_string(&path)?;
     apply_snapshot(request, name, &path, &original)
@@ -173,12 +196,18 @@ fn apply_command(
     request: &super::Apply,
     report: &serde_json::Value,
 ) -> Result<String> {
-    let (raw, command) = registered_command(source, name)?;
+    let masked = jsonc::mask(source)?;
+    let (raw, command) = registered_command(&masked, name)?;
     let updated = update_roots(&command, request, report)?;
     if updated == command {
         return Ok(source.into());
     }
-    Ok(replace_array(source, raw, serde_json::to_string(&updated)?))
+    let start = raw.as_ptr() as usize - masked.as_ptr() as usize;
+    let original = &source[start..start + raw.len()];
+    let comments = jsonc::comments(original)?;
+    let replacement = serde_json::to_string(&updated)?;
+    let replacement = format!("[{}{}", comments, &replacement[1..]);
+    Ok(replace_array(source, original, replacement))
 }
 
 fn update_roots(
@@ -219,7 +248,7 @@ fn registered_command<'a>(source: &'a str, name: &str) -> Result<(&'a str, Vec<S
 }
 
 fn opencode_roots(source: &str, name: &str) -> Result<Vec<PathBuf>> {
-    let (_, command) = registered_command(source, name)?;
+    let (_, command) = registered_command(&jsonc::mask(source)?, name)?;
     let (exe, args) = command.split_first().ok_or("Missing OpenCode executable")?;
     validate_command(exe)?;
     existing_roots(args)
