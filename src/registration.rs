@@ -79,10 +79,7 @@ fn replace_config(path: &Path, original: &str, updated: &str) -> Result<()> {
 }
 
 fn merge(command: &str, args: &mut Vec<String>, roots: &[PathBuf]) -> Result<()> {
-    let expected = format!("cargo-mcp{}", std::env::consts::EXE_SUFFIX);
-    if Path::new(command).file_name().and_then(|n| n.to_str()) != Some(expected.as_str()) {
-        return Err("Alias belongs to another command. Choose a different --name.".into());
-    }
+    validate_command(command)?;
     let mut existing = existing_roots(args)?;
     for root in roots {
         if !existing.contains(root) {
@@ -92,6 +89,168 @@ fn merge(command: &str, args: &mut Vec<String>, roots: &[PathBuf]) -> Result<()>
         }
     }
     Ok(())
+}
+
+fn validate_command(command: &str) -> Result<()> {
+    let expected = format!("cargo-mcp{}", std::env::consts::EXE_SUFFIX);
+    if Path::new(command).file_name().and_then(|n| n.to_str()) != Some(expected.as_str()) {
+        return Err("Alias belongs to another command. Choose a different --name.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn plan(name: &str, directory: &Path) -> Result<serde_json::Value> {
+    let path = opencode_path()?.canonicalize()?;
+    preview(&path, &fs::read_to_string(&path)?, name, directory)
+}
+
+fn preview(path: &Path, source: &str, name: &str, directory: &Path) -> Result<serde_json::Value> {
+    if !directory.is_absolute() {
+        return Err("Expected an absolute checkout directory".into());
+    }
+    let roots = opencode_roots(source, name)?;
+    let target = directory.canonicalize()?;
+    if !target.is_dir() {
+        return Err("Checkout must be a directory".into());
+    }
+    let mut report = root_plan(name, &target, roots);
+    let snapshot = serde_json::to_vec(&(path, source, &report))?;
+    report["plan_id"] = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &snapshot)
+        .to_string()
+        .into();
+    Ok(report)
+}
+
+pub(super) fn validate_decision(
+    request: &super::Apply,
+    report: &serde_json::Value,
+) -> std::result::Result<(), String> {
+    if report["plan_id"] != request.plan_id {
+        return Err("OpenCode configuration or root status changed. Review a new plan.".into());
+    }
+    let issues = report["issues"].as_array().ok_or("Missing plan issues")?;
+    for root in &request.remove_missing {
+        let missing = issues
+            .iter()
+            .any(|issue| issue["reason"] == "missing" && issue["root"].as_str() == root.to_str());
+        if !missing {
+            return Err("Only missing roots listed in the reviewed plan may be removed".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply(request: &super::Apply) -> Result<serde_json::Value> {
+    let name = request.plan.name.as_deref().unwrap_or("cargo-mcp");
+    super::validate_name(name)?;
+    let path = opencode_path()?.canonicalize()?;
+    let _lock = super::registration_lock(&path)?;
+    let original = fs::read_to_string(&path)?;
+    apply_snapshot(request, name, &path, &original)
+}
+
+fn apply_snapshot(
+    request: &super::Apply,
+    name: &str,
+    path: &Path,
+    original: &str,
+) -> Result<serde_json::Value> {
+    let report = preview(path, original, name, &request.plan.directory)?;
+    validate_decision(request, &report)?;
+    let updated = apply_command(original, name, request, &report)?;
+    replace_config(path, original, &updated)?;
+    let changed = original != updated;
+    Ok(serde_json::json!({
+        "status": if changed { "applied" } else { "unchanged" },
+        "reconnect_required": changed, "directory": report["directory"],
+        "removed": request.remove_missing
+    }))
+}
+
+fn apply_command(
+    source: &str,
+    name: &str,
+    request: &super::Apply,
+    report: &serde_json::Value,
+) -> Result<String> {
+    let (raw, command) = registered_command(source, name)?;
+    let updated = update_roots(&command, request, report)?;
+    if updated == command {
+        return Ok(source.into());
+    }
+    Ok(replace_array(source, raw, serde_json::to_string(&updated)?))
+}
+
+fn update_roots(
+    command: &[String],
+    request: &super::Apply,
+    report: &serde_json::Value,
+) -> Result<Vec<String>> {
+    let mut updated = vec![command[0].clone()];
+    for pair in command[1..].as_chunks::<2>().0 {
+        if !request
+            .remove_missing
+            .iter()
+            .any(|root| root.to_str() == Some(&pair[1]))
+        {
+            updated.extend_from_slice(pair);
+        }
+    }
+    if report["covered"] == false {
+        updated.push("--root".into());
+        updated.push(
+            report["directory"]
+                .as_str()
+                .ok_or("Invalid checkout")?
+                .into(),
+        );
+    }
+    Ok(updated)
+}
+
+fn registered_command<'a>(source: &'a str, name: &str) -> Result<(&'a str, Vec<String>)> {
+    let entry = find_entry(source, name)
+        .map_err(|_| "Invalid or ambiguous OpenCode configuration")?
+        .ok_or("OpenCode alias not found")?;
+    let raw = command_array(entry)?;
+    let command =
+        serde_json::from_str(raw).map_err(|_| "Expected a local OpenCode command array")?;
+    Ok((raw, command))
+}
+
+fn opencode_roots(source: &str, name: &str) -> Result<Vec<PathBuf>> {
+    let (_, command) = registered_command(source, name)?;
+    let (exe, args) = command.split_first().ok_or("Missing OpenCode executable")?;
+    validate_command(exe)?;
+    existing_roots(args)
+}
+
+fn root_plan(name: &str, target: &Path, roots: Vec<PathBuf>) -> serde_json::Value {
+    use serde_json::json;
+    let mut covered = false;
+    let mut issues = Vec::new();
+    for root in roots {
+        let reason = match root.canonicalize() {
+            Ok(path) if path.is_dir() => {
+                covered |= target.starts_with(path);
+                continue;
+            }
+            Ok(_) => "not_directory",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+            Err(_) => "inaccessible",
+        };
+        issues.push(json!({"root": root, "reason": reason}));
+    }
+    let diff = if covered {
+        String::new()
+    } else {
+        format!("+ \"--root\", {}", json!(target))
+    };
+    json!({
+        "name": name, "directory": target, "covered": covered,
+        "status": if !issues.is_empty() { "review_required" } else if covered { "covered" } else { "add_root" },
+        "issue_count": issues.len(), "issues": &issues[..issues.len().min(20)], "diff": diff
+    })
 }
 
 fn existing_roots(args: &[String]) -> Result<Vec<PathBuf>> {

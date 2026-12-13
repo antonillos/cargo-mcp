@@ -34,8 +34,14 @@ For a Rust workspace below the repository root, declare its repository-relative 
 - For sibling checkouts such as `/absolute/path/to/cargo-mcp` and `/absolute/path/to/ghbrief`, test each path with `cargo_workspace`. If only the first is authorized, ask whether to add the second checkout as its own root. After confirmation, use the existing alias and append `--root /absolute/path/to/ghbrief` using the installer procedure below. Reconnect and verify both paths.
 - If the filesystem tool cannot read the installed skill, use `skills/cargo-mcp/SKILL.md` from an authorized checkout of the cargo-mcp repository.
 
+## Preview OpenCode root changes
+
+Use `cargo_agent_plan` with the absolute checkout as `directory` and the existing alias as `name` (default `cargo-mcp`). If the server cannot start, run `cargo-mcp agent plan opencode --name <alias> --root <absolute-checkout>`. Both preview the argument addition only. Review reported roots with the user before changing registration. A missing path may be temporary. Never remove it automatically. An empty diff means the configured roots already cover the checkout.
+
+For an existing OpenCode registration, present the proposed addition and each requested removal. After approval, call `cargo_agent_apply` with the same `directory`, `name`, and returned `plan_id`. Include only explicitly approved paths marked `missing` in `remove_missing`. Respect a declined or cancelled form. If forms are unavailable or the server cannot start, use `cargo-mcp agent apply opencode --name <alias> --root <absolute-checkout> --plan-id <reviewed-id>` after approval, appending `--remove-missing <path>` for each approved removal. Review a new plan after a conflict. Check remaining issues before reconnecting and verifying both checkouts.
+
 ## Git worktrees
 
 - Pass the absolute path of the new worktree as `directory`. If a registered root covers it, reuse the existing server.
-- If the worktree is outside the registered roots, inspect the current client registration. When authorized to update it, run the installed binary with `cargo-mcp agent install <codex|opencode> --name <existing-alias>`. Append `--root <absolute-worktree-path>` to the command. Verify that the previous roots are still registered. Reuse the installed binary.
+- If the worktree is outside the registered roots, inspect the current client registration. For an existing OpenCode alias, follow the preview and apply procedure above. For other authorized registrations, run the installed binary with `cargo-mcp agent install <codex|opencode> --name <existing-alias>`. Append `--root <absolute-worktree-path>` to the command. Verify that the previous roots are still registered. Reuse the installed binary.
 - Reload the client and verify both the new worktree and the original checkout with `cargo_workspace`. If registration cannot be updated, report the rejected directory and follow the project's Cargo fallback rules.

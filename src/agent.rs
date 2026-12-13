@@ -4,6 +4,54 @@ use std::path::PathBuf;
 #[path = "registration.rs"]
 mod registration;
 
+use rmcp::schemars::{self, JsonSchema};
+
+#[derive(clap::Args, serde::Deserialize, JsonSchema)]
+#[group(skip)]
+pub struct Plan {
+    /// Absolute checkout to propose as an OpenCode root.
+    #[arg(long = "root")]
+    pub directory: PathBuf,
+    /// Existing OpenCode alias (defaults to cargo-mcp).
+    #[arg(long)]
+    pub name: Option<String>,
+}
+
+impl Plan {
+    pub fn preview(&self) -> Result<serde_json::Value, String> {
+        let name = self.name.as_deref().unwrap_or("cargo-mcp");
+        validate_name(name)?;
+        registration::plan(name, &self.directory).map_err(|error| error.to_string())
+    }
+}
+
+#[derive(clap::Args, serde::Deserialize, JsonSchema)]
+#[group(skip)]
+pub struct Apply {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub plan: Plan,
+    /// Identifier from the reviewed cargo_agent_plan response.
+    #[arg(long)]
+    pub plan_id: String,
+    /// Exact missing roots approved for removal. Omit to keep all roots.
+    #[arg(long)]
+    #[serde(default)]
+    pub remove_missing: Vec<PathBuf>,
+}
+
+impl Apply {
+    pub fn reviewed(&self) -> Result<serde_json::Value, String> {
+        let preview = self.plan.preview()?;
+        registration::validate_decision(self, &preview)?;
+        Ok(preview)
+    }
+
+    pub fn apply(&self) -> Result<serde_json::Value, String> {
+        registration::apply(self).map_err(|error| error.to_string())
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Manage client registration and the agent skill.
@@ -15,6 +63,20 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// Preview changes to an existing registration without writing files.
+    Plan {
+        #[arg(value_parser = ["opencode"])]
+        client: String,
+        #[command(flatten)]
+        request: Plan,
+    },
+    /// Apply a reviewed OpenCode plan and optionally remove selected missing roots.
+    Apply {
+        #[arg(value_parser = ["opencode"])]
+        client: String,
+        #[command(flatten)]
+        request: Apply,
+    },
     /// Register the running executable and install its skill globally.
     Install {
         #[arg(value_enum)]
@@ -39,15 +101,25 @@ pub enum Client {
 
 impl Command {
     pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
-        let Self::Agent {
-            action:
-                Action::Install {
-                    client,
-                    root,
-                    name,
-                    force,
-                },
-        } = self;
+        let Self::Agent { action } = self;
+        match action {
+            Action::Plan { request, .. } => print_result(request.preview()?),
+            Action::Apply { request, .. } => print_result(request.apply()?),
+            Action::Install {
+                client,
+                root,
+                name,
+                force,
+            } => Self::install(client, root, name, force),
+        }
+    }
+
+    fn install(
+        client: Client,
+        root: Vec<PathBuf>,
+        name: String,
+        force: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         validate_name(&name)?;
         let roots = canonical_roots(root)?;
         let executable = std::env::current_exe()?.canonicalize()?;
@@ -57,6 +129,11 @@ impl Command {
         println!("Skill available at {}", skill.display());
         Ok(())
     }
+}
+
+fn print_result(value: serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<(), &'static str> {

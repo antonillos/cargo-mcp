@@ -98,10 +98,41 @@ impl Server {
             optional[name] = json!(project::on_path(name));
         }
         reply(Ok(json!({
-            "operations": ["capabilities", "toolchain", "metadata", "workspace", "check", "build", "clean", "run", "fmt", "fmt_check", "clippy", "test", "nextest", "bench", "coverage", "crap", "verify", "add", "remove", "update", "tree", "outdated", "audit", "deny", "logs", "jobs", "status", "cancel"],
+            "operations": ["capabilities", "agent_plan", "agent_apply", "toolchain", "metadata", "workspace", "check", "build", "clean", "run", "fmt", "fmt_check", "clippy", "test", "nextest", "bench", "coverage", "crap", "verify", "add", "remove", "update", "tree", "outdated", "audit", "deny", "logs", "jobs", "status", "cancel"],
             "optional_on_path": optional,
             "allowed_env": project::ALLOWED_ENV
         })))
+    }
+
+    #[tool(
+        description = "Preview an OpenCode cargo-mcp root addition and report stale roots without writing configuration or granting access"
+    )]
+    async fn cargo_agent_plan(&self, Parameters(plan): Parameters<agent::Plan>) -> Reply {
+        reply(plan.preview())
+    }
+
+    #[tool(
+        description = "Apply a reviewed OpenCode root plan after interactive approval. Only explicitly selected missing roots can be removed."
+    )]
+    async fn cargo_agent_apply(
+        &self,
+        Parameters(request): Parameters<agent::Apply>,
+        peer: rmcp::Peer<rmcp::RoleServer>,
+    ) -> Reply {
+        let preview = request
+            .reviewed()
+            .map_err(|error| ErrorData::invalid_params(error, None))?;
+        let message = format!(
+            "Persist OpenCode registration {} for {}? Cargo can execute project code with server permissions.\n{}\nRemove missing roots: {}",
+            preview["name"],
+            preview["directory"],
+            preview["diff"].as_str().unwrap_or_default(),
+            json!(request.remove_missing)
+        );
+        confirm_form(&peer, message, "Apply these persistent root changes")
+            .await
+            .map_err(|reason| ErrorData::invalid_params(reason, None))?;
+        reply(request.apply())
     }
 
     #[tool(description = "Report Cargo and rustc versions for the specified directory")]
@@ -368,6 +399,18 @@ async fn confirm_checkout(
     tool: &str,
     path: &std::path::Path,
 ) -> Result<(), &'static str> {
+    let message = format!(
+        "Allow {tool} once in {:?} and its subdirectories? Cargo can execute project code with server permissions.",
+        path
+    );
+    confirm_form(peer, message, "Trust this checkout for this call").await
+}
+
+async fn confirm_form(
+    peer: &rmcp::Peer<rmcp::RoleServer>,
+    message: String,
+    title: &str,
+) -> Result<(), &'static str> {
     let Some(capabilities) = peer
         .peer_info()
         .and_then(|info| info.capabilities.elicitation.clone())
@@ -382,10 +425,10 @@ async fn confirm_checkout(
         "method": "elicitation/create",
         "params": {
             "mode": "form",
-            "message": format!("Allow {tool} once in {:?} and its subdirectories? Cargo can execute project code with server permissions.", path),
+            "message": message,
             "requestedSchema": {
                 "type": "object",
-                "properties": {"allow": {"type":"boolean","title":"Trust this checkout for this call"}},
+                "properties": {"allow": {"type":"boolean","title":title}},
                 "required": ["allow"]
             }
         }

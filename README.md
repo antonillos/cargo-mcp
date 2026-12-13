@@ -109,6 +109,33 @@ validate explicitly supplied paths outside the roots
 before queueing, including in background mode. Failures after admission use
 the job's structured `status`.
 
+For OpenCode, call `cargo_agent_plan` with an absolute `directory` and optional
+`name` (default `cargo-mcp`). If a stale root prevents startup, run the same
+preview from the installed binary.
+
+```sh
+~/.local/libexec/cargo-mcp/cargo-mcp agent plan opencode --root "$PWD"
+```
+
+The preview checks the existing alias in `opencode.json` and shows the proposed
+argument addition. It reports up to 20 root issues and their total count.
+Review missing or inaccessible roots before editing the registration.
+Both previews are read-only. To persist the reviewed addition, call
+`cargo_agent_apply` with the same `directory`, `name`, and returned `plan_id`.
+Optionally list exact paths marked `missing` in `remove_missing`. Review the
+persistent changes in the MCP form. If forms are unavailable or the server
+cannot start, use the CLI after approval.
+
+```sh
+~/.local/libexec/cargo-mcp/cargo-mcp agent apply opencode --root "$PWD" \
+  --plan-id "$PLAN_ID" --remove-missing /absolute/path/to/removed-worktree
+```
+
+Omit `--remove-missing` to keep every existing root. Repeat it for each approved
+removal. If the configuration or reviewed root status changes, preview again.
+Resolve any remaining root issues before restarting OpenCode, then verify the
+original and added checkouts with `cargo_workspace`.
+
 In Codex, `codex mcp get cargo-mcp` shows the registered `--root` arguments.
 Ask the user whether to authorize just the missing trusted checkout before
 changing the registration. For example, to register both checkouts:
