@@ -62,11 +62,27 @@ async fn cancel_queued_and_running_checks_and_enforce_timeout() {
     };
     assert!(registry.status(status(Some(31))).await.is_err());
     assert_eq!(
+        registry.status(status(None)).await.unwrap()["status"],
+        "queued"
+    );
+    let (a, b) = tokio::join!(
+        tokio::time::timeout(Duration::from_millis(50), registry.status(status(None))),
+        tokio::time::timeout(Duration::from_millis(50), registry.status(status(None))),
+    );
+    assert!(a.is_err() && b.is_err());
+    assert_eq!(registry.list()["jobs"][0]["status_queries"]["throttled"], 2);
+    assert_eq!(
         registry.status(status(Some(1))).await.unwrap()["status"],
         "queued"
     );
+    let (observed, cancelled) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(registry.status(status(Some(30))), registry.lookup(id, true))
+    })
+    .await
+    .unwrap();
+    assert_eq!(observed.unwrap(), cancelled.unwrap());
     assert_eq!(
-        registry.lookup(id, true).await.unwrap()["status"],
+        registry.status(status(None)).await.unwrap()["status"],
         "cancelled"
     );
     assert!(!path.join("started").exists());

@@ -24,7 +24,16 @@ pub struct StatusRequest {
     pub wait_seconds: Option<u64>,
 }
 
+#[derive(Default)]
+struct StatusQueries {
+    next_snapshot: Option<tokio::time::Instant>,
+    requests: u64,
+    waits: u64,
+    throttled: u64,
+}
+
 struct Job {
+    queries: StatusQueries,
     id: String,
     state: watch::Receiver<Value>,
     stop: watch::Sender<bool>,
@@ -64,7 +73,13 @@ impl Registry {
             .rev()
             .map(|job| {
                 let state = job.state.borrow();
-                json!({"execution_id": job.id, "status": state["status"]})
+                json!({"execution_id": job.id, "status": state["status"],
+                    "status_queries": {
+                        "requests": job.queries.requests,
+                        "waits": job.queries.waits,
+                        "throttled": job.queries.throttled
+                    }
+                })
             })
             .collect();
         json!({"jobs":items})
@@ -87,22 +102,39 @@ impl Registry {
     }
 
     pub async fn status(&self, request: StatusRequest) -> Result<Value, String> {
-        let Some(seconds) = request.wait_seconds else {
-            return self.lookup(&request.execution_id, false).await;
-        };
-        if !(1..=30).contains(&seconds) {
+        if request
+            .wait_seconds
+            .is_some_and(|seconds| !(1..=30).contains(&seconds))
+        {
             return Err("wait_seconds must be between 1 and 30".into());
         }
-        let state = self
-            .jobs
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|job| job.id == request.execution_id)
-            .ok_or("Unknown or expired execution ID")?
-            .state
-            .clone();
-        match tokio::time::timeout(Duration::from_secs(seconds), wait(state.clone())).await {
+        let (state, delay) = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let job = jobs
+                .iter_mut()
+                .find(|job| job.id == request.execution_id)
+                .ok_or("Unknown or expired execution ID")?;
+            job.queries.requests += 1;
+            let snapshot = job.state.borrow();
+            if finished(&snapshot) {
+                return Ok(snapshot.clone());
+            }
+            let now = tokio::time::Instant::now();
+            let delay = if let Some(seconds) = request.wait_seconds {
+                Duration::from_secs(seconds)
+            } else if let Some(deadline) =
+                job.queries.next_snapshot.filter(|deadline| *deadline > now)
+            {
+                job.queries.throttled += 1;
+                deadline - now
+            } else {
+                job.queries.next_snapshot = Some(now + Duration::from_secs(1));
+                return Ok(snapshot.clone());
+            };
+            job.queries.waits += 1;
+            (job.state.clone(), delay)
+        };
+        match tokio::time::timeout(delay, wait(state.clone())).await {
             Ok(result) => result,
             Err(_) => Ok(state.borrow().clone()),
         }
@@ -168,6 +200,7 @@ impl Registry {
         let (updates, state) = watch::channel(queued.clone());
         let (stop, mut cancellation) = watch::channel(false);
         self.register(Job {
+            queries: StatusQueries::default(),
             id: id.clone(),
             state: state.clone(),
             stop,
