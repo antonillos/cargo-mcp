@@ -394,7 +394,10 @@ async fn confirm_checkout(
     let Ok(response) = peer.send_request(prompt).await else {
         return Err("MCP form request failed.");
     };
-    let response = json!(response);
+    checkout_approval(&json!(response))
+}
+
+fn checkout_approval(response: &Value) -> Result<(), &'static str> {
     match response["action"].as_str() {
         Some("accept") if response["content"]["allow"] == true => Ok(()),
         Some("accept") => Err("Client returned no explicit checkout approval."),
