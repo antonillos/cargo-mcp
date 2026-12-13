@@ -17,6 +17,13 @@ pub struct Request {
     pub execution_id: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct StatusRequest {
+    pub execution_id: String,
+    #[schemars(range(min = 1, max = 30))]
+    pub wait_seconds: Option<u64>,
+}
+
 struct Job {
     id: String,
     state: watch::Receiver<Value>,
@@ -77,6 +84,28 @@ impl Registry {
             job.state.clone()
         };
         wait(state).await
+    }
+
+    pub async fn status(&self, request: StatusRequest) -> Result<Value, String> {
+        let Some(seconds) = request.wait_seconds else {
+            return self.lookup(&request.execution_id, false).await;
+        };
+        if !(1..=30).contains(&seconds) {
+            return Err("wait_seconds must be between 1 and 30".into());
+        }
+        let state = self
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|job| job.id == request.execution_id)
+            .ok_or("Unknown or expired execution ID")?
+            .state
+            .clone();
+        match tokio::time::timeout(Duration::from_secs(seconds), wait(state.clone())).await {
+            Ok(result) => result,
+            Err(_) => Ok(state.borrow().clone()),
+        }
     }
 
     pub async fn shutdown(&self) {

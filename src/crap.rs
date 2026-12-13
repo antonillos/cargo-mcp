@@ -27,6 +27,7 @@ pub async fn measure(
     tokio::task::spawn_blocking(move || {
         let mut result = read_measurement(&directory, baseline)?;
         result["exit_code"] = json!(status.code());
+        result["report_path"] = json!(directory.join("stdout"));
         Ok(result)
     })
     .await?
@@ -125,7 +126,8 @@ fn summarize(report: &Value, limit: Option<u64>) -> io::Result<Value> {
         .take(5)
         .map(|(score, entry)| {
             json!({
-                "function":entry["function"],"file":entry["file"],"line":entry["line"],"crap":score
+                "function":entry["function"],"file":entry["file"],"line":entry["line"],
+                "crap":score,"complexity":entry["cyclomatic"],"coverage":entry["coverage"]
             })
         })
         .collect();

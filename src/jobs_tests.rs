@@ -56,6 +56,15 @@ async fn cancel_queued_and_running_checks_and_enforce_timeout() {
         .await
         .unwrap();
     let id = queued["execution_id"].as_str().unwrap();
+    let status = |wait_seconds| StatusRequest {
+        execution_id: id.into(),
+        wait_seconds,
+    };
+    assert!(registry.status(status(Some(31))).await.is_err());
+    assert_eq!(
+        registry.status(status(Some(1))).await.unwrap()["status"],
+        "queued"
+    );
     assert_eq!(
         registry.lookup(id, true).await.unwrap()["status"],
         "cancelled"

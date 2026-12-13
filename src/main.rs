@@ -302,9 +302,9 @@ impl Server {
         reply(Ok(self.jobs.list()))
     }
 
-    #[tool(description = "Get current status or final result by execution ID")]
-    async fn cargo_status(&self, Parameters(request): Parameters<jobs::Request>) -> Reply {
-        reply(self.jobs.lookup(&request.execution_id, false).await)
+    #[tool(description = "Read job status, optionally waiting 1 to 30 seconds for completion")]
+    async fn cargo_status(&self, Parameters(request): Parameters<jobs::StatusRequest>) -> Reply {
+        reply(self.jobs.status(request).await)
     }
 
     #[tool(description = "Cancel a queued or running job and return its final state")]

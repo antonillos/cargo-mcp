@@ -104,17 +104,21 @@ fn budget_scope_reports_baseline_and_skip_reason() {
 }
 
 #[test]
-fn verification_preserves_crap_environment() {
+fn verification_preserves_crap_metadata() {
     let environment = json!({"os":"linux","architecture":"x86_64","requested_toolchain":"stable"});
     let stage = stage_summary(
         "test",
         &json!({
             "status":"succeeded","environment":environment,
-            "gate":{"warnings":3,"limit":3,"passed":true}
+            "gate":{"warnings":7,"limit":7,"passed":true},
+            "functions":12,"truncated":true,"report_path":"/logs/stdout"
         }),
     );
     assert_eq!(stage["environment"], environment);
     assert_eq!(stage["gate"]["passed"], true);
+    assert_eq!(stage["functions"], 12);
+    assert_eq!(stage["truncated"], true);
+    assert_eq!(stage["report_path"], "/logs/stdout");
 }
 
 #[test]

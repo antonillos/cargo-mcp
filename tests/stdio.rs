@@ -167,22 +167,22 @@ fn worktrees_over_stdio() {
     );
     let ticket = receive()["result"]["structuredContent"].clone();
     assert_eq!(ticket["status"], "queued");
-    let request = json!({"execution_id":ticket["execution_id"]});
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        call(13, "cargo_status", request.clone());
-        let status = receive()["result"]["structuredContent"].clone();
-        if status["status"] == "succeeded" {
-            assert_eq!(status["exit_code"], 0);
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline && status["status"] != "failed",
-            "{status}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    call(14, "cargo_cancel", request);
+    call(
+        13,
+        "cargo_status",
+        json!({
+            "execution_id": ticket["execution_id"],
+            "wait_seconds": 30
+        }),
+    );
+    let status = receive()["result"]["structuredContent"].clone();
+    assert_eq!(status["status"], "succeeded", "{status}");
+    assert_eq!(status["exit_code"], 0);
+    call(
+        14,
+        "cargo_cancel",
+        json!({"execution_id":ticket["execution_id"]}),
+    );
     assert_eq!(
         receive()["result"]["structuredContent"]["status"],
         "succeeded"

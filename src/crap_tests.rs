@@ -2,8 +2,10 @@ use super::*;
 
 #[test]
 fn respects_threshold_and_baseline_and_rejects_missing_data() {
-    let report = json!({"entries":[{"crap":8.0},{"crap":8.01}]});
+    let report = json!({"entries":[{"crap":8.0},{"crap":8.01,"cyclomatic":5,"coverage":20.0}]});
     let passed = summarize(&report, Some(1)).unwrap();
+    assert_eq!(passed["top"][0]["complexity"], 5);
+    assert_eq!(passed["top"][0]["coverage"], 20.0);
     assert_eq!(passed["status"], "succeeded");
     assert_eq!(
         passed["gate"],

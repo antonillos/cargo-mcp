@@ -104,7 +104,7 @@ Only authorize trusted project roots. Build scripts, proc macros, tests, and exe
 
 For routine verification call `cargo_verify` with `directory`. Use `locked: true` for a checked-in lockfile, `deny_warnings: true` to make Clippy warnings fail, and `crap: true` to measure CRAP during the same instrumented test run. Verification stops after the first failed stage by default. Set `continue_on_failure: true` to run all stages.
 
-Queries return compact reports. Long-running commands accept `background: true` and an optional `timeout_seconds`. Poll `cargo_status` by `execution_id`, then use `cargo_logs` for the relevant stream and follow `next_offset` as needed. For verification logs also pass the stage name `fmt`, `clippy`, or `test`. Logs and job history are scoped to one server session. Full descendant cancellation is implemented on Unix.
+Queries return compact reports. Long-running commands accept `background: true` and an optional `timeout_seconds`. Use `cargo_status` with the `execution_id` and `wait_seconds` (1–30) to wait for completion. Omitting `wait_seconds` returns an immediate snapshot. If the wait expires, do other work or retry with bounded backoff (5, 15, then 30 seconds). Avoid continuous polling. Use `cargo_logs` for the relevant stream and follow `next_offset` as needed. For verification logs also pass the stage name `fmt`, `clippy`, or `test`. Logs and job history are scoped to one server session. Full descendant cancellation is implemented on Unix.
 
 ## Optional tools
 

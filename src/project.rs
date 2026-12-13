@@ -55,7 +55,7 @@ pub struct Project {
     env: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize, JsonSchema)]
 enum StyleEdition {
     #[serde(rename = "2015")]
     Rust2015,
@@ -227,6 +227,9 @@ impl Check {
             "package_count": self.packages.len(),
             "requested_toolchain": self.project.toolchain,
         });
+        if let Some(style_edition) = &self.style_edition {
+            result["format_context"]["style_edition"] = json!(style_edition);
+        }
     }
 
     fn stage_options(&self, operation: Operation) -> Self {
@@ -883,6 +886,9 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
         "environment",
         "baseline_path",
         "top",
+        "functions",
+        "truncated",
+        "report_path",
         "threshold",
         "stage",
     ] {
