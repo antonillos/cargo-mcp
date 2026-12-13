@@ -485,6 +485,13 @@ impl ServerHandler for Server {
         info.instructions = Some("When a tool returns status authorization_required and interactive_setup.required is true, present the structured questions with the client's interactive question tool (request_user_input in Codex), or ask in chat if unavailable. Wait for the user's answer before registering the exact checkout, using Cargo CLI, or cancelling. Verify any registration after reconnecting.".into());
         info.server_info.name = env!("CARGO_PKG_NAME").into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();
+        use base64::prelude::*;
+        let logo = BASE64_STANDARD.encode(include_bytes!("../logo.svg"));
+        info.server_info.icons = Some(vec![
+            rmcp::model::Icon::new(format!("data:image/svg+xml;base64,{logo}"))
+                .with_mime_type("image/svg+xml")
+                .with_sizes(vec!["any".into()]),
+        ]);
         info
     }
 }

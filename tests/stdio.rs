@@ -497,7 +497,16 @@ fn confirms_only_one_checkout_call() {
     writeln!(input, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
         "protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"test","version":"1"}
     }})).unwrap();
-    assert!(receive()["result"].is_object());
+    let init = receive();
+    let icon = &init["result"]["serverInfo"]["icons"][0];
+    assert_eq!(icon["mimeType"], "image/svg+xml");
+    let src = icon["src"].as_str().unwrap();
+    let data = src.strip_prefix("data:image/svg+xml;base64,").unwrap();
+    use base64::prelude::*;
+    assert_eq!(
+        BASE64_STANDARD.decode(data).unwrap(),
+        include_bytes!("../logo.svg")
+    );
     writeln!(
         input,
         "{}",

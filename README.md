@@ -1,6 +1,45 @@
-# cargo-mcp
+<p align="center">
+  <img src="logo.svg" width="144" height="144" alt="Terminal crab holding a command prompt">
+</p>
+<h1 align="center">cargo-mcp</h1>
 
-A local MCP server for Rust development. It runs Cargo through stdio, returns compact reports, and keeps full command output available through paginated logs.
+**Run Cargo checks from your AI coding agent and keep build logs out of the conversation until you need them.**
+
+cargo-mcp is a local [Model Context Protocol](https://modelcontextprotocol.io/) server that connects agents such as Codex and OpenCode to Cargo over stdio.
+
+[Install](#install-from-a-checkout) · [Connect a client](#connect-a-client) · [Browse tools](#tools)
+
+## How it saves development time and AI tokens
+
+- **Verify a change in one call.** `cargo_verify` checks formatting, runs Clippy, then runs tests. By default, a formatting failure skips both later stages.
+- **Read less output.** The agent gets stage summaries and test counts. It can fetch one page of a failed stage’s output without sending the entire build log to the model.
+- **Avoid repeat runs.** Reuse the execution ID to inspect a job or retrieve logs in the same server session. After a fix, use `cargo_test` with `test_filter` to rerun matching tests.
+
+### Try it with your agent
+
+> Verify this Rust workspace. If a stage fails, explain the first failure and fetch only the logs you need.
+
+For a workspace with a committed `Cargo.lock`, the agent can call `cargo_verify` with these arguments.
+
+```json
+{
+  "directory": "/absolute/path/to/rust-project",
+  "locked": true
+}
+```
+
+If Clippy fails and the summary needs more context, the agent can call `cargo_logs` with the returned execution ID.
+
+```json
+{
+  "execution_id": "<execution_id>",
+  "stage": "clippy",
+  "stream": "stderr",
+  "offset": 0
+}
+```
+
+Follow `next_offset` only if the first page leaves a question unanswered. Token savings depend on how much output the agent would otherwise read.
 
 ## Install from a checkout
 
@@ -39,7 +78,7 @@ client's `PATH`.
 
 Choose the absolute path to the executable and one or more trusted project roots. Repeat `--root` for additional roots, including any external directories containing Git worktrees. Every project tool takes an absolute `directory`; `manifest_path` optionally selects a specific Cargo.toml.
 
-Register the binary and install the agent skill with either command.
+From the Rust project you want to authorize, run the command for your client. Each command registers the binary and installs the agent skill.
 
 ```sh
 ~/.local/libexec/cargo-mcp/cargo-mcp agent install codex --root "$PWD"
@@ -51,7 +90,7 @@ Registration is global with the alias `cargo-mcp`. Choose a fresh alias with `--
 - **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **OpenCode 2** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Start a session and call `cargo_capabilities` to verify the integration. On OpenCode 2.4.4, `opencode mcp list --standalone` can return an empty list during startup. Check again from a running session with `/mcps`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
 
-Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. If `cargo-mcp` is already registered, choose a distinct client alias and use the absolute executable path.
+Open a fresh agent session. Call `cargo_capabilities` to check the connection and available tools, then call `cargo_workspace` with the project’s absolute `directory` to confirm access.
 
 ### Diagnose an unauthorized checkout
 
