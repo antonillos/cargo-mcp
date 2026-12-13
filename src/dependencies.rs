@@ -242,6 +242,23 @@ impl DependencyRequest {
         Ok(())
     }
 
+    pub fn validate_paths(&mut self, roots: &Roots) -> Result<(), String> {
+        roots.prepare(&mut self.project)?;
+        let manifest = roots.manifest(&self.project)?;
+        self.local_dependency(roots, &manifest)?;
+        Ok(())
+    }
+
+    fn local_dependency(&self, roots: &Roots, manifest: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let parent = manifest.parent().ok_or("Missing manifest directory")?;
+        let path = roots.resolve(&parent.join(path))?;
+        roots.resolve(&path.join("Cargo.toml"))?;
+        Ok(Some(path))
+    }
+
     pub async fn execute(
         mut self,
         roots: Roots,
@@ -279,14 +296,7 @@ impl DependencyRequest {
             .arg("--manifest-path")
             .arg(manifest)
             .env("CARGO_TERM_COLOR", "never");
-        if let Some(path) = &self.path {
-            let path = roots.resolve(
-                &manifest
-                    .parent()
-                    .ok_or("Missing manifest directory")?
-                    .join(path),
-            )?;
-            roots.resolve(&path.join("Cargo.toml"))?;
+        if let Some(path) = self.local_dependency(roots, manifest)? {
             command.arg("--path").arg(path);
         }
         if matches!(operation, Add | Remove) && !self.dependencies.is_empty() {

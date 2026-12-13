@@ -415,10 +415,19 @@ impl Roots {
         Ok(Self(roots))
     }
 
+    pub(crate) fn with_checkout(&self, checkout: PathBuf) -> Self {
+        let mut roots = self.clone();
+        roots.0.push(checkout);
+        roots
+    }
+
     pub(crate) fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
         let path = canonical(path)?;
         if !self.0.iter().any(|root| path.starts_with(root)) {
-            return Err("Path outside authorized roots".into());
+            return Err(format!(
+                "Path outside authorized roots: {}. If this path belongs to a trusted checkout, confirm with the user before adding that checkout as a --root. Reconnect cargo-mcp and retry with cargo_workspace.",
+                path.display()
+            ));
         }
         Ok(path)
     }

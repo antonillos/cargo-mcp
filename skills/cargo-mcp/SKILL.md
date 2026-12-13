@@ -26,6 +26,14 @@ description: Use the cargo-mcp server to develop, test, verify, and maintain Rus
 
 For a Rust workspace below the repository root, declare its repository-relative directory as `rust_workspace` in `tools/crap/baseline.json`. For example, use `"rust_workspace": "rust/dispatcher"`. Select the workspace manifest and include every member when checking that budget.
 
+## Diagnose a rejected checkout
+
+- Cargo MCP can request one-call trust through an MCP form. Respect a declined or cancelled request. If the client cannot present an MCP form, use the client's interactive question tool when available (`request_user_input` in Codex). Include the exact checkout path and offer three choices: register only this checkout as a persistent `--root`, use the permitted Cargo CLI fallback for this operation, or cancel. Ask in chat if the interactive tool is unavailable. Wait for the user's choice before acting.
+
+- When a project call returns `-32602` with `Path outside authorized roots`, use the reported path to diagnose the rejection. In Codex, run `codex mcp get <alias>` and check its `--root` arguments. `cargo_capabilities` lists tools, and `cargo_workspace` verifies access for a specific checkout.
+- For sibling checkouts such as `/absolute/path/to/cargo-mcp` and `/absolute/path/to/ghbrief`, test each path with `cargo_workspace`. If only the first is authorized, ask whether to add the second checkout as its own root. After confirmation, use the existing alias and append `--root /absolute/path/to/ghbrief` using the installer procedure below. Reconnect and verify both paths.
+- If the filesystem tool cannot read the installed skill, use `skills/cargo-mcp/SKILL.md` from an authorized checkout of the cargo-mcp repository.
+
 ## Git worktrees
 
 - Pass the absolute path of the new worktree as `directory`. If a registered root covers it, reuse the existing server.

@@ -324,7 +324,10 @@ impl Server {
 }
 
 impl Server {
-    async fn security_job(&self, request: security::Request, tool: security::Tool) -> Reply {
+    async fn security_job(&self, mut request: security::Request, tool: security::Tool) -> Reply {
+        request
+            .validate_paths(&self.roots)
+            .map_err(|error| ErrorData::invalid_params(error, None))?;
         let roots = self.roots.clone();
         reply(
             self.jobs
@@ -339,11 +342,12 @@ impl Server {
 
     async fn dependency_job(
         &self,
-        request: dependencies::DependencyRequest,
+        mut request: dependencies::DependencyRequest,
         operation: dependencies::DependencyOperation,
     ) -> Reply {
         request
             .args(operation)
+            .and_then(|_| request.validate_paths(&self.roots))
             .map_err(|error| ErrorData::invalid_params(error, None))?;
         let roots = self.roots.clone();
         reply(
@@ -358,10 +362,123 @@ impl Server {
     }
 }
 
+async fn confirm_checkout(
+    peer: &rmcp::Peer<rmcp::RoleServer>,
+    tool: &str,
+    path: &std::path::Path,
+) -> Result<(), &'static str> {
+    let Some(capabilities) = peer
+        .peer_info()
+        .and_then(|info| info.capabilities.elicitation.clone())
+    else {
+        return Err("Client did not advertise elicitation.");
+    };
+    let modes = json!(capabilities);
+    if modes.get("form").is_none() && modes.get("url").is_some() {
+        return Err("Client advertised URL elicitation only.");
+    }
+    let Ok(prompt) = serde_json::from_value(json!({
+        "method": "elicitation/create",
+        "params": {
+            "mode": "form",
+            "message": format!("Allow {tool} once in {:?} and its subdirectories? Cargo can execute project code with server permissions.", path),
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"allow": {"type":"boolean","title":"Trust this checkout for this call"}},
+                "required": ["allow"]
+            }
+        }
+    })) else {
+        return Err("Could not construct the MCP form.");
+    };
+    let Ok(response) = peer.send_request(prompt).await else {
+        return Err("MCP form request failed.");
+    };
+    let response = json!(response);
+    match response["action"].as_str() {
+        Some("accept") if response["content"]["allow"] == true => Ok(()),
+        Some("accept") => Err("Client returned no explicit checkout approval."),
+        Some("cancel") => Err("Client cancelled the form."),
+        Some("decline") => Err("Client declined the form."),
+        _ => Err("Unexpected MCP form response."),
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        use rmcp::handler::server::tool::ToolCallContext;
+        let result = self
+            .tool_router
+            .call(ToolCallContext::new(self, request.clone(), context.clone()))
+            .await;
+        let Err(error) = &result else { return result };
+        let Some(directory) = request
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("directory"))
+            .and_then(Value::as_str)
+        else {
+            return result;
+        };
+        if !error.message.starts_with("Path outside authorized roots: ") {
+            return result;
+        }
+        let Ok(checkout) = std::path::Path::new(directory).canonicalize() else {
+            return result;
+        };
+        if self.roots.resolve(&checkout).is_ok() || !checkout.join("Cargo.toml").is_file() {
+            return result;
+        }
+        if let Err(reason) = confirm_checkout(&context.peer, &request.name, &checkout).await {
+            let message = format!(
+                "Path outside authorized roots: {}. {reason}",
+                checkout.display()
+            );
+            if matches!(
+                reason,
+                "Client cancelled the form."
+                    | "Client declined the form."
+                    | "Client returned no explicit checkout approval."
+            ) {
+                return Err(ErrorData::invalid_params(message, None));
+            }
+            return reply(Ok(json!({
+                "status": "authorization_required",
+                "message": message,
+                "directory": checkout,
+                "operation": request.name,
+                "interactive_setup": {
+                    "required": true,
+                    "questions": [{
+                        "id": "checkout_authorization",
+                        "type": "choice",
+                        "prompt": format!("How should Cargo proceed in {}?", checkout.display()),
+                        "options": ["Register this checkout as a --root", "Use Cargo CLI for this operation", "Cancel"]
+                    }]
+                }
+            }))).map(Into::into);
+        }
+        let mut scoped = self.clone();
+        scoped.roots = self.roots.with_checkout(checkout.clone());
+        let mut request = request;
+        request
+            .arguments
+            .as_mut()
+            .unwrap()
+            .insert("directory".into(), json!(checkout));
+        self.tool_router
+            .call(ToolCallContext::new(&scoped, request, context))
+            .await
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        info.instructions = Some("When a tool returns status authorization_required and interactive_setup.required is true, present the structured questions with the client's interactive question tool (request_user_input in Codex), or ask in chat if unavailable. Wait for the user's answer before registering the exact checkout, using Cargo CLI, or cancelling. Verify any registration after reconnecting.".into());
         info.server_info.name = env!("CARGO_PKG_NAME").into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();
         info

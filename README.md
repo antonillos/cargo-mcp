@@ -53,6 +53,38 @@ Registration is global with the alias `cargo-mcp`. Choose a fresh alias with `--
 
 Open a fresh agent session and call `cargo_capabilities` to confirm that the server is available. If `cargo-mcp` is already registered, choose a distinct client alias and use the absolute executable path.
 
+### Diagnose an unauthorized checkout
+
+Suppose `cargo-mcp` and `ghbrief` are sibling checkouts and only `cargo-mcp`
+was registered. Call `cargo_workspace` with each absolute `directory`. The
+authorized checkout returns its workspace. For an outside directory containing
+Cargo.toml, clients supporting MCP form elicitation can ask whether to trust
+the resolved directory and its descendants for this call. Accepting with
+the trust box checked retries the operation once with that temporary root.
+Later calls require fresh approval. Declining, cancelling, or leaving the box
+unchecked returns JSON-RPC `-32602`. When the MCP form is unavailable, the
+server returns `status: "authorization_required"` with the resolved checkout,
+requested operation, and questions under `interactive_setup`. The client
+agent should present those choices and wait for an answer. Project jobs
+validate explicitly supplied paths outside the roots
+before queueing, including in background mode. Failures after admission use
+the job's structured `status`.
+
+In Codex, `codex mcp get cargo-mcp` shows the registered `--root` arguments.
+Ask the user whether to authorize just the missing trusted checkout before
+changing the registration. For example, to register both checkouts:
+
+```sh
+~/.local/libexec/cargo-mcp/cargo-mcp agent install codex \
+  --root /absolute/path/to/cargo-mcp \
+  --root /absolute/path/to/ghbrief
+```
+
+Reconnect the server and call `cargo_workspace` again for each checkout.
+The MCP server reports the rejection and leaves the client configuration to
+the user or an agent with their approval. If the installed skill is outside
+the client's filesystem tool roots, use the [repository copy](skills/cargo-mcp/SKILL.md).
+
 Unix distribution artifacts contain a tar.gz archive to preserve executable permissions.
 
 Install the [agent behavior skill](skills/cargo-mcp/SKILL.md) as `~/.agents/skills/cargo-mcp/SKILL.md` or `.agents/skills/cargo-mcp/SKILL.md` at the consuming project root. Both clients support these locations. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills) · [OpenCode skills documentation](https://opencode.ai/docs/skills/)

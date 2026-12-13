@@ -56,6 +56,11 @@ pub struct Request {
 }
 
 impl Request {
+    pub fn validate_paths(&mut self, roots: &Roots) -> Result<PathBuf, String> {
+        roots.prepare(&mut self.project)?;
+        roots.manifest(&self.project)
+    }
+
     pub async fn execute(
         mut self,
         roots: Roots,
@@ -72,8 +77,7 @@ impl Request {
     }
 
     fn prepare(&mut self, roots: &Roots, tool: Tool) -> Result<PathBuf, String> {
-        roots.prepare(&mut self.project)?;
-        let manifest = roots.manifest(&self.project)?;
+        let manifest = self.validate_paths(roots)?;
         require_optional(match tool {
             Tool::Audit => "cargo-audit",
             Tool::Deny => "cargo-deny",

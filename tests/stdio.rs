@@ -314,8 +314,92 @@ fn worktrees_over_stdio() {
     assert!(receive()["result"]["structuredContent"]["rustc"].is_string());
     call(7, "cargo_capabilities", json!({}));
     assert!(receive()["result"]["structuredContent"]["optional_on_path"].is_object());
-    call(8, "cargo_check", json!({"directory":other.path()}));
-    assert!(receive()["error"].is_object());
+    let outside = other.path().canonicalize().unwrap();
+    project(&outside, "outside", "");
+    call(8, "cargo_jobs", json!({}));
+    let jobs_before = receive()["result"]["structuredContent"]["jobs"].clone();
+    assert!(jobs_before.is_array());
+    for (name, args, rejected_path) in [
+        (
+            "cargo_workspace",
+            json!({"directory":outside}),
+            outside.clone(),
+        ),
+        ("cargo_fmt", json!({"directory":outside}), outside.clone()),
+        ("cargo_test", json!({"directory":outside}), outside.clone()),
+        (
+            "cargo_clippy",
+            json!({"directory":outside,"background":true}),
+            outside.clone(),
+        ),
+        (
+            "cargo_update",
+            json!({"directory":outside,"dependencies":["beta"]}),
+            outside.clone(),
+        ),
+        (
+            "cargo_tree",
+            json!({"directory":outside,"background":true}),
+            outside.clone(),
+        ),
+        ("cargo_audit", json!({"directory":outside}), outside.clone()),
+        (
+            "cargo_deny",
+            json!({"directory":outside,"background":true}),
+            outside.clone(),
+        ),
+        (
+            "cargo_update",
+            json!({"directory":a,"manifest_path":outside.join("Cargo.toml")}),
+            outside.join("Cargo.toml"),
+        ),
+        (
+            "cargo_add",
+            json!({"directory":a,"path":outside,"background":true}),
+            outside.clone(),
+        ),
+    ] {
+        call(8, name, args.clone());
+        let response = receive();
+        if args["directory"] == json!(outside) {
+            let result = &response["result"]["structuredContent"];
+            assert_eq!(
+                result["status"], "authorization_required",
+                "{name}: {response}"
+            );
+            assert_eq!(result["directory"], json!(outside));
+            assert_eq!(result["operation"], name);
+            assert_eq!(result["interactive_setup"]["required"], true);
+            assert_eq!(
+                result["interactive_setup"]["questions"][0]["options"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                3
+            );
+            assert!(result.get("execution_id").is_none());
+            continue;
+        }
+        assert_eq!(response["error"]["code"], -32602, "{name}: {response}");
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("Path outside authorized roots"),
+            "{message}"
+        );
+        assert!(
+            message.contains(rejected_path.to_str().unwrap()),
+            "{message}"
+        );
+        assert!(message.contains("confirm with the user"), "{message}");
+        assert!(message.contains("--root"), "{message}");
+        assert!(message.contains("cargo_workspace"), "{message}");
+        assert!(response.get("result").is_none(), "{name}: {response}");
+    }
+    call(8, "cargo_jobs", json!({}));
+    assert_eq!(
+        receive()["result"]["structuredContent"]["jobs"],
+        jobs_before
+    );
     call(
         50,
         "cargo_add",
@@ -366,6 +450,90 @@ fn worktrees_over_stdio() {
     fs::write(b.join("Cargo.toml"), "[broken").unwrap();
     call(9, "cargo_metadata", json!({"directory":b}));
     assert!(receive()["error"].is_object());
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn confirms_only_one_checkout_call() {
+    let allowed = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    project(outside.path(), "outside", "");
+    let directory = outside.path().canonicalize().unwrap();
+    let mut child = Command::new(BIN)
+        .arg("--root")
+        .arg(allowed.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut receive = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+        "protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"test","version":"1"}
+    }})).unwrap();
+    assert!(receive()["result"].is_object());
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    for (id, action, allow) in [
+        (1, "accept", true),
+        (2, "accept", false),
+        (3, "decline", false),
+        (4, "cancel", false),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+                "name":"cargo_workspace","arguments":{"directory":directory}
+            }})
+        )
+        .unwrap();
+        let prompt = receive();
+        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
+        assert!(
+            prompt["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("cargo_workspace")
+        );
+        let mut answer = json!({"action":action});
+        if action == "accept" {
+            answer["content"] = json!({"allow":allow});
+        }
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":prompt["id"],"result":answer})
+        )
+        .unwrap();
+        let response = receive();
+        if allow {
+            assert_eq!(
+                response["result"]["structuredContent"]["root"],
+                json!(directory),
+                "{response}"
+            );
+        } else {
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+            let reason = match action {
+                "cancel" => "Client cancelled",
+                "decline" => "Client declined",
+                _ => "no explicit checkout approval",
+            };
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(reason)
+            );
+        }
+    }
     drop(input);
     assert!(child.wait().unwrap().success());
 }
