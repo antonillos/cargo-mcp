@@ -343,7 +343,9 @@ impl Server {
         reply(self.jobs.lookup(&request.execution_id, true).await)
     }
 
-    #[tool(description = "Read a page of stdout or stderr for a check in this server session")]
+    #[tool(
+        description = "Read one log page for missing evidence. Use cargo_status to wait for jobs. Follow next_offset only when another page is needed."
+    )]
     async fn cargo_logs(&self, Parameters(request): Parameters<diagnostics::LogRequest>) -> Reply {
         let logs = self.jobs.clone();
         reply(
