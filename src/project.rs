@@ -441,11 +441,21 @@ impl Roots {
     pub fn new(paths: Vec<PathBuf>) -> Result<Self, String> {
         let mut roots = vec![];
         for path in paths {
-            let root = canonical(&path)?;
-            if !root.is_dir() {
-                return Err("Root must be a directory".into());
+            match canonical(&path) {
+                Ok(root) if root.is_dir() => roots.push(root),
+                Ok(_) => return Err(format!("{}: Root must be a directory", path.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => eprintln!(
+                    "Ignoring missing cargo-mcp root: {}. Remove stale roots from the client registration when no longer needed.",
+                    path.display()
+                ),
+                Err(error) => return Err(error.to_string()),
             }
-            roots.push(root);
+        }
+        if roots.is_empty() {
+            return Err(
+                "No usable cargo-mcp roots: configure at least one existing directory with --root"
+                    .into(),
+            );
         }
         Ok(Self(roots))
     }
@@ -457,7 +467,7 @@ impl Roots {
     }
 
     pub(crate) fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
-        let path = canonical(path)?;
+        let path = canonical(path).map_err(|error| error.to_string())?;
         if !self.0.iter().any(|root| path.starts_with(root)) {
             return Err(format!(
                 "Path outside authorized roots: {}. If this path belongs to a trusted checkout, confirm with the user before adding that checkout as a --root. Reconnect cargo-mcp and retry with cargo_workspace.",
@@ -898,9 +908,9 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
     }
     summary
 }
-fn canonical(path: &Path) -> Result<PathBuf, String> {
+fn canonical(path: &Path) -> Result<PathBuf, std::io::Error> {
     path.canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
 impl Project {

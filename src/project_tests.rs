@@ -172,6 +172,54 @@ fn rejects_missing_manifest_and_unsafe_overrides() {
     assert!(roots.resolve(&dir.path().join("..")).is_err());
 }
 
+#[test]
+fn ignores_missing_roots_and_keeps_the_valid_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let ignored = outside.path().join("late");
+    fs::write(dir.path().join("file"), "").unwrap();
+    let roots = Roots::new(vec![ignored.clone(), dir.path().to_path_buf()]).unwrap();
+    assert!(roots.resolve(&dir.path().join("file")).is_ok());
+    assert!(roots.resolve(outside.path()).is_err());
+    fs::create_dir(&ignored).unwrap();
+    assert!(roots.resolve(&ignored).is_err());
+}
+
+#[test]
+fn fails_when_no_configured_root_remains_usable() {
+    let error = Roots::new(vec![PathBuf::from("/definitely-missing-root")])
+        .err()
+        .unwrap();
+    assert!(error.contains("No usable cargo-mcp roots"));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Roots::new(vec![dir.path().join("gone")]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn fails_on_inaccessible_root_instead_of_ignoring_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let valid = dir.path().join("valid");
+    fs::create_dir(&valid).unwrap();
+    let gate = dir.path().join("gate");
+    fs::create_dir(&gate).unwrap();
+    let sealed = gate.join("sealed");
+    fs::create_dir(&sealed).unwrap();
+    let restore = fs::metadata(&gate).unwrap().permissions();
+    let mut denied = restore.clone();
+    denied.set_mode(0o000);
+    fs::set_permissions(&gate, denied).unwrap();
+    let outcome = Roots::new(vec![sealed, dir.path().to_path_buf()]);
+    fs::set_permissions(&gate, restore).unwrap();
+    let error = match outcome {
+        Err(error) => error,
+        Ok(_) if nix::unistd::Uid::effective().is_root() => return,
+        Ok(_) => panic!("chmod 000 should deny directory access for unprivileged users"),
+    };
+    assert!(error.contains("Permission denied"), "{error}");
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_symlink_escape() {
@@ -339,4 +387,18 @@ fn missing_optional_tool_suggests_installation() {
     assert!(message.contains(&format!("cargo install {binary} --locked")));
     assert!(super::optional_hint("cargo-nextest").contains("cargo_test"));
     assert!(super::optional_hint("cargo-llvm-cov").contains("llvm-tools-preview"));
+}
+
+#[test]
+fn fails_on_a_root_that_is_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let valid = dir.path().join("valid");
+    fs::create_dir(&valid).unwrap();
+    let marker = dir.path().join("Cargo.toml");
+    fs::write(&marker, "").unwrap();
+    let error = Roots::new(vec![marker.clone(), dir.path().to_path_buf()])
+        .err()
+        .unwrap();
+    assert!(error.contains("Root must be a directory"), "{error}");
+    assert!(error.contains("Cargo.toml"), "{error}");
 }

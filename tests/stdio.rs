@@ -51,6 +51,75 @@ fn requires_root() {
 }
 
 #[test]
+fn starts_with_a_stale_root_when_another_one_is_valid() {
+    let allowed = tempfile::tempdir().unwrap();
+    project(allowed.path(), "stale-root", "");
+    let missing = allowed
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("removed-worktree");
+    let mut child = Command::new(BIN)
+        .arg("--root")
+        .arg(&missing)
+        .arg("--root")
+        .arg(allowed.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }})).unwrap();
+    let hello = replies.next().unwrap().unwrap();
+    assert!(hello.contains("\"result\""), "{hello}");
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"cargo_workspace","arguments":{"directory":allowed.path()}}
+        })
+    )
+    .unwrap();
+    let response = replies.next().unwrap().unwrap();
+    assert!(!response.contains("isError\":true"), "{response}");
+    assert!(response.contains("\"root\""), "{response}");
+    assert!(response.contains("\"name\":\"stale-root\""), "{response}");
+    assert!(!response.contains("Ignoring missing"), "{response}");
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Ignoring missing cargo-mcp root"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("removed-worktree"), "{stderr}");
+}
+
+#[test]
+fn fails_without_any_usable_root() {
+    let output = Command::new(BIN)
+        .arg("--root")
+        .arg("/definitely-missing-cargo-mcp-root")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("No usable cargo-mcp roots"), "{stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).trim().is_empty());
+}
+
+#[test]
 fn worktrees_over_stdio() {
     let temp = tempfile::tempdir().unwrap();
     let a = temp.path().canonicalize().unwrap();

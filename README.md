@@ -110,8 +110,13 @@ before queueing, including in background mode. Failures after admission use
 the job's structured `status`.
 
 For OpenCode, call `cargo_agent_plan` with an absolute `directory` and optional
-`name` (default `cargo-mcp`). If a stale root prevents startup, run the same
-preview from the installed binary.
+`name` (default `cargo-mcp`). The server ignores a root that no longer exists,
+logs it to stderr, and starts with the remaining valid roots; any other root
+error still aborts startup, and the server fails when no configured root is
+usable. The preview is read-only: if the server cannot start, preview the same
+plan from the installed binary. To remove the stale root, apply a reviewed
+plan with `cargo_agent_apply` (or the CLI equivalent) once the user approves
+the removal.
 
 ```sh
 ~/.local/libexec/cargo-mcp/cargo-mcp agent plan opencode --root "$PWD"
