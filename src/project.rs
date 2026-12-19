@@ -610,15 +610,18 @@ impl Roots {
                 .ok_or("Missing workspace root")?,
         ))?;
         let expected = workspace.join("target");
-        if target != expected
-            || target.is_symlink()
-            || target.join("Cargo.toml").exists()
-            || target.join(".git").exists()
-            || self.0.iter().any(|root| root.starts_with(target))
-        {
+        if target != expected || !self.is_disposable_target(target) {
             return Err("Refusing to clean outside a dedicated workspace target".into());
         }
         Ok(expected)
+    }
+
+    fn is_disposable_target(&self, target: &Path) -> bool {
+        !target.is_symlink()
+            && !["Cargo.toml", ".git"]
+                .iter()
+                .any(|marker| target.join(marker).exists())
+            && !self.0.iter().any(|root| root.starts_with(target))
     }
     fn selection_reason(check: &Check) -> Option<&'static str> {
         if !check.packages.is_empty() || !check.exclude.is_empty() {

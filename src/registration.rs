@@ -97,21 +97,24 @@ mod jsonc;
 
 fn registration_snapshot(name: &str) -> Result<(PathBuf, String)> {
     let dir = opencode_config_directory()?;
-    let mut selected = None;
-    for file in ["opencode.json", "opencode.jsonc"] {
-        let path = dir.join(file);
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if find_entry(&jsonc::mask(&source)?, name)?.is_some()
-            && selected.replace((path.canonicalize()?, source)).is_some()
-        {
-            return Err("OpenCode alias is defined in both JSON and JSONC".into());
-        }
+    let json = read_registration(&dir.join("opencode.json"), name)?;
+    let jsonc = read_registration(&dir.join("opencode.jsonc"), name)?;
+    match (json, jsonc) {
+        (Some(_), Some(_)) => Err("OpenCode alias is defined in both JSON and JSONC".into()),
+        (Some(snapshot), None) | (None, Some(snapshot)) => Ok(snapshot),
+        (None, None) => Err("OpenCode V2 alias not found under mcp.servers".into()),
     }
-    selected.ok_or_else(|| "OpenCode V2 alias not found under mcp.servers".into())
+}
+
+fn read_registration(path: &Path, name: &str) -> Result<Option<(PathBuf, String)>> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    find_entry(&jsonc::mask(&source)?, name)?
+        .map(|_| Ok((path.canonicalize()?, source)))
+        .transpose()
 }
 
 pub(super) fn plan(name: &str, directory: &Path) -> Result<serde_json::Value> {

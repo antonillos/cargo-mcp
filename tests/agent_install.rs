@@ -6,16 +6,41 @@ use std::{
 };
 
 fn install(root: &Path, client: &str, name: &str, options: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cargo-mcp"))
-        .args(["agent", "install", client, "--name", name, "--root"])
-        .arg(root)
+    install_command(root, client, name)
         .args(options)
-        .env("CODEX_HOME", root)
-        .env("XDG_CONFIG_HOME", root)
         .env("CARGO_MCP_SKILLS_DIR", root.join("skills"))
-        .env("PATH", root)
         .output()
         .unwrap()
+}
+
+fn install_command(root: &Path, client: &str, name: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-mcp"));
+    command
+        .args(["agent", "install", client, "--name", name, "--root"])
+        .arg(root)
+        .env("CODEX_HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("PATH", root);
+    command
+}
+
+#[test]
+fn installs_the_skill_to_each_clients_default_directory() {
+    for (client, skill_dir) in [("codex", ".agents/skills"), ("opencode", "opencode/skills")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let output = install_command(root, client, "cargo-mcp")
+            .env("HOME", root)
+            .env_remove("CARGO_MCP_SKILLS_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let skill = root.join(skill_dir).join("cargo-mcp/SKILL.md");
+        assert_eq!(
+            fs::read_to_string(skill).unwrap(),
+            include_str!("../skills/cargo-mcp/SKILL.md")
+        );
+    }
 }
 
 const CLIENTS: [(&str, &str); 2] = [

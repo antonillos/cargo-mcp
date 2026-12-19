@@ -127,14 +127,23 @@ impl Command {
             print!("{fragment}");
             return Ok(());
         }
-        let skill = skill_destination(client)?;
-        let path = registration::config_path(client)?;
-        registration::create_config(&path, &fragment)?;
-        println!("Registered {name} in {}", path.display());
-        install_skill(&skill, force)?;
-        println!("Skill available at {}", skill.display());
-        Ok(())
+        register_client(client, &name, &fragment, force)
     }
+}
+
+fn register_client(
+    client: Client,
+    name: &str,
+    fragment: &str,
+    force: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let skill = skill_destination(client)?;
+    let path = registration::config_path(client)?;
+    registration::create_config(&path, fragment)?;
+    println!("Registered {name} in {}", path.display());
+    install_skill(&skill, force)?;
+    println!("Skill available at {}", skill.display());
+    Ok(())
 }
 
 fn print_result(value: serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
