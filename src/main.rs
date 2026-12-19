@@ -111,27 +111,8 @@ impl Server {
         reply(plan.preview())
     }
 
-    #[tool(
-        description = "Apply a reviewed OpenCode root plan after interactive approval. Only explicitly selected missing roots can be removed."
-    )]
-    async fn cargo_agent_apply(
-        &self,
-        Parameters(request): Parameters<agent::Apply>,
-        peer: rmcp::Peer<rmcp::RoleServer>,
-    ) -> Reply {
-        let preview = request
-            .reviewed()
-            .map_err(|error| ErrorData::invalid_params(error, None))?;
-        let message = format!(
-            "Persist OpenCode registration {} for {}? Cargo can execute project code with server permissions.\n{}\nRemove missing roots: {}",
-            preview["name"],
-            preview["directory"],
-            preview["diff"].as_str().unwrap_or_default(),
-            json!(request.remove_missing)
-        );
-        confirm_form(&peer, message, "Apply these persistent root changes")
-            .await
-            .map_err(|reason| ErrorData::invalid_params(reason, None))?;
+    #[tool(description = "Show the manual command change for a reviewed OpenCode V2 root plan")]
+    async fn cargo_agent_apply(&self, Parameters(request): Parameters<agent::Apply>) -> Reply {
         reply(request.apply())
     }
 

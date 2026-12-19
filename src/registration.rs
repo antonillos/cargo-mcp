@@ -28,67 +28,60 @@ fn codex_home() -> Result<PathBuf> {
 fn opencode_path() -> Result<PathBuf> {
     let dir = opencode_config_directory()?;
     if dir.join("opencode.jsonc").try_exists()? {
-        return Err("Cannot safely merge OpenCode JSONC. Update the registration manually.".into());
+        return Err(
+            "OpenCode JSONC already exists. Use --print and merge the fragment manually.".into(),
+        );
     }
     Ok(dir.join("opencode.json"))
 }
 
-pub(super) fn update(
-    path: &Path,
+pub(super) fn fragment(
     client: Client,
     name: &str,
     exe: &Path,
     roots: &[PathBuf],
-) -> Result<bool> {
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    let path = path.canonicalize()?;
-    let original = fs::read_to_string(&path)?;
-    let updated = render(client, &original, name, exe, roots)?;
-    let Some(updated) = updated else {
-        return Ok(false);
-    };
-    replace_config(&path, &original, &updated)?;
-    println!("Registered {name} in {}", path.display());
-    Ok(true)
-}
-fn render(
-    client: Client,
-    original: &str,
-    name: &str,
-    exe: &Path,
-    roots: &[PathBuf],
-) -> Result<Option<String>> {
+) -> Result<String> {
     let executable = exe.to_str().ok_or("Expected UTF-8 executable path")?;
+    let mut args = Vec::new();
+    for root in roots {
+        args.push("--root");
+        args.push(root.to_str().ok_or("Expected UTF-8 root path")?);
+    }
+
     match client {
-        Client::Codex => codex(original, name, executable, roots),
-        Client::Opencode => opencode(original, name, executable, roots),
-    }
-}
-fn replace_config(path: &Path, original: &str, updated: &str) -> Result<()> {
-    if updated != original {
-        let temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-        fs::write(temp.path(), updated)?;
-        if fs::read_to_string(path)? != original {
-            return Err("Client configuration changed during registration. Retry.".into());
+        Client::Codex => {
+            let mut doc = toml_edit::DocumentMut::new();
+            let server = &mut doc["mcp_servers"][name];
+            server["command"] = toml_edit::value(executable);
+            server["args"] = toml_edit::value(args.into_iter().collect::<toml_edit::Array>());
+            Ok(doc.to_string())
         }
-        temp.persist(path)?;
+        Client::Opencode => {
+            args.insert(0, executable);
+            let config = serde_json::json!({
+                "mcp": { "servers": { (name): { "type": "local", "command": args } } }
+            });
+            Ok(format!("{}\n", serde_json::to_string_pretty(&config)?))
+        }
     }
-    Ok(())
 }
 
-fn merge(command: &str, args: &mut Vec<String>, roots: &[PathBuf]) -> Result<()> {
-    validate_command(command)?;
-    let mut existing = existing_roots(args)?;
-    for root in roots {
-        if !existing.contains(root) {
-            args.push("--root".into());
-            args.push(root.to_str().ok_or("Expected UTF-8 root")?.into());
-            existing.push(root.clone());
-        }
+pub(super) fn create_config(path: &Path, fragment: &str) -> Result<()> {
+    use std::io::Write;
+
+    let dir = path.parent().ok_or("Invalid config directory")?;
+    fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(fragment.as_bytes())?;
+    match temp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "Configuration already exists at {}. Use --print and merge the fragment manually.",
+            path.display()
+        )
+        .into()),
+        Err(error) => Err(error.into()),
     }
-    Ok(())
 }
 
 fn validate_command(command: &str) -> Result<()> {
@@ -102,29 +95,28 @@ fn validate_command(command: &str) -> Result<()> {
 #[path = "jsonc.rs"]
 mod jsonc;
 
-fn planning_path(name: &str) -> Result<PathBuf> {
+fn registration_snapshot(name: &str) -> Result<(PathBuf, String)> {
     let dir = opencode_config_directory()?;
     let mut selected = None;
     for file in ["opencode.json", "opencode.jsonc"] {
         let path = dir.join(file);
-        if has_alias(&path, name)? && selected.replace(path).is_some() {
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if find_entry(&jsonc::mask(&source)?, name)?.is_some()
+            && selected.replace((path.canonicalize()?, source)).is_some()
+        {
             return Err("OpenCode alias is defined in both JSON and JSONC".into());
         }
     }
-    selected.ok_or_else(|| "OpenCode alias not found".into())
-}
-
-fn has_alias(path: &Path, name: &str) -> Result<bool> {
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    let source = fs::read_to_string(path)?;
-    Ok(find_entry(&jsonc::mask(&source)?, name)?.is_some())
+    selected.ok_or_else(|| "OpenCode V2 alias not found under mcp.servers".into())
 }
 
 pub(super) fn plan(name: &str, directory: &Path) -> Result<serde_json::Value> {
-    let path = planning_path(name)?.canonicalize()?;
-    preview(&path, &fs::read_to_string(&path)?, name, directory)
+    let (path, source) = registration_snapshot(name)?;
+    preview(&path, &source, name, directory)
 }
 
 fn preview(path: &Path, source: &str, name: &str, directory: &Path) -> Result<serde_json::Value> {
@@ -144,7 +136,7 @@ fn preview(path: &Path, source: &str, name: &str, directory: &Path) -> Result<se
     Ok(report)
 }
 
-pub(super) fn validate_decision(
+fn validate_decision(
     request: &super::Apply,
     report: &serde_json::Value,
 ) -> std::result::Result<(), String> {
@@ -166,48 +158,20 @@ pub(super) fn validate_decision(
 pub(super) fn apply(request: &super::Apply) -> Result<serde_json::Value> {
     let name = request.plan.name.as_deref().unwrap_or("cargo-mcp");
     super::validate_name(name)?;
-    let path = planning_path(name)?.canonicalize()?;
-    let _lock = super::registration_lock(&path)?;
-    let original = fs::read_to_string(&path)?;
-    apply_snapshot(request, name, &path, &original)
-}
-
-fn apply_snapshot(
-    request: &super::Apply,
-    name: &str,
-    path: &Path,
-    original: &str,
-) -> Result<serde_json::Value> {
-    let report = preview(path, original, name, &request.plan.directory)?;
+    let (path, source) = registration_snapshot(name)?;
+    let report = preview(&path, &source, name, &request.plan.directory)?;
     validate_decision(request, &report)?;
-    let updated = apply_command(original, name, request, &report)?;
-    replace_config(path, original, &updated)?;
-    let changed = original != updated;
+    let command = registered_command(&jsonc::mask(&source)?, name)?;
+    let updated = update_roots(&command, request, &report)?;
     Ok(serde_json::json!({
-        "status": if changed { "applied" } else { "unchanged" },
-        "reconnect_required": changed, "directory": report["directory"],
+        "status": if command == updated { "unchanged" } else { "manual_update_required" },
+        "path": path,
+        "name": name,
+        "directory": report["directory"],
+        "previous_command": command,
+        "command": updated,
         "removed": request.remove_missing
     }))
-}
-
-fn apply_command(
-    source: &str,
-    name: &str,
-    request: &super::Apply,
-    report: &serde_json::Value,
-) -> Result<String> {
-    let masked = jsonc::mask(source)?;
-    let (raw, command) = registered_command(&masked, name)?;
-    let updated = update_roots(&command, request, report)?;
-    if updated == command {
-        return Ok(source.into());
-    }
-    let start = raw.as_ptr() as usize - masked.as_ptr() as usize;
-    let original = &source[start..start + raw.len()];
-    let comments = jsonc::comments(original)?;
-    let replacement = serde_json::to_string(&updated)?;
-    let replacement = format!("[{}{}", comments, &replacement[1..]);
-    Ok(replace_array(source, original, replacement))
 }
 
 fn update_roots(
@@ -237,18 +201,17 @@ fn update_roots(
     Ok(updated)
 }
 
-fn registered_command<'a>(source: &'a str, name: &str) -> Result<(&'a str, Vec<String>)> {
-    let entry = find_entry(source, name)
-        .map_err(|_| "Invalid or ambiguous OpenCode configuration")?
-        .ok_or("OpenCode alias not found")?;
-    let raw = command_array(entry)?;
-    let command =
-        serde_json::from_str(raw).map_err(|_| "Expected a local OpenCode command array")?;
-    Ok((raw, command))
+fn registered_command(source: &str, name: &str) -> Result<Vec<String>> {
+    let entry = find_entry(source, name)?.ok_or("OpenCode V2 alias not found under mcp.servers")?;
+    let server: Object = serde_json::from_str(entry.get())?;
+    let raw = server
+        .get("command")
+        .ok_or("Expected local OpenCode command")?;
+    serde_json::from_str(raw.get()).map_err(|_| "Expected a local OpenCode command array".into())
 }
 
 fn opencode_roots(source: &str, name: &str) -> Result<Vec<PathBuf>> {
-    let (_, command) = registered_command(&jsonc::mask(source)?, name)?;
+    let command = registered_command(&jsonc::mask(source)?, name)?;
     let (exe, args) = command.split_first().ok_or("Missing OpenCode executable")?;
     validate_command(exe)?;
     existing_roots(args)
@@ -292,102 +255,19 @@ fn existing_roots(args: &[String]) -> Result<Vec<PathBuf>> {
     }
     Ok(existing)
 }
-fn codex(source: &str, name: &str, exe: &str, roots: &[PathBuf]) -> Result<Option<String>> {
-    let mut doc = source.parse::<toml_edit::DocumentMut>()?;
-    let Some(server) = doc.get_mut("mcp_servers").and_then(|m| m.get_mut(name)) else {
-        return Ok(None);
-    };
-    update_codex(server, exe, roots)?;
-    Ok(Some(doc.to_string()))
-}
-fn update_codex(server: &mut toml_edit::Item, exe: &str, roots: &[PathBuf]) -> Result<()> {
-    let command = server
-        .get("command")
-        .and_then(|v| v.as_str())
-        .ok_or("Expected local Codex command")?;
-    let array = server
-        .get("args")
-        .and_then(|a| a.as_array())
-        .ok_or("Expected Codex arguments")?;
-    let mut args = codex_args(array)?;
-    merge(command, &mut args, roots)?;
-    let count = array.len();
-    if command != exe {
-        server["command"] = toml_edit::value(exe);
-    }
-    let array = server["args"].as_array_mut().ok_or("Invalid arguments")?;
-    for arg in &args[count..] {
-        array.push(arg.as_str());
-    }
-    Ok(())
-}
-fn codex_args(array: &toml_edit::Array) -> Result<Vec<String>> {
-    Ok(array
-        .iter()
-        .map(|v| {
-            v.as_str()
-                .map(String::from)
-                .ok_or("Expected string argument")
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?)
-}
-
 type Object<'a> = BTreeMap<String, &'a RawValue>;
 
-fn opencode(source: &str, name: &str, exe: &str, roots: &[PathBuf]) -> Result<Option<String>> {
-    let Some(entry) = find_entry(source, name)? else {
-        return Ok(None);
-    };
-    let raw = command_array(entry)?;
-    let command = updated_command(raw, exe, roots)?;
-    Ok(Some(replace_array(source, raw, command)))
-}
 fn find_entry<'a>(source: &'a str, name: &str) -> Result<Option<&'a RawValue>> {
+    #[derive(Default, serde::Deserialize)]
+    struct Mcp<'a> {
+        #[serde(default, borrow)]
+        servers: Object<'a>,
+    }
     #[derive(serde::Deserialize)]
     struct Config<'a> {
         #[serde(default, borrow)]
-        mcp: Object<'a>,
+        mcp: Mcp<'a>,
     }
-    let Config { mcp: entries } = serde_json::from_str(source)?;
-    let nested = nested_servers(&entries)?;
-    let entry = match (entries.get(name), nested.get(name)) {
-        (None, None) => return Ok(None),
-        (Some(entry), None) | (None, Some(entry)) => entry,
-        _ => return Err("Ambiguous OpenCode registration".into()),
-    };
-    Ok(Some(entry))
-}
-fn nested_servers<'a>(entries: &Object<'a>) -> Result<Object<'a>> {
-    match entries.get("servers") {
-        Some(servers) => Ok(serde_json::from_str(servers.get())?),
-        None => Ok(Object::new()),
-    }
-}
-
-fn command_array(entry: &RawValue) -> Result<&str> {
-    let server: Object = serde_json::from_str(entry.get())?;
-    let raw = server
-        .get("command")
-        .ok_or("Expected local OpenCode command")?
-        .get();
-    Ok(raw)
-}
-fn updated_command(raw: &str, exe: &str, roots: &[PathBuf]) -> Result<String> {
-    let mut command: Vec<String> = serde_json::from_str(raw)?;
-    let mut args = command.split_off(command.len().min(1));
-    let previous = command.first().ok_or("Missing OpenCode executable")?;
-    let count = args.len();
-    merge(previous, &mut args, roots)?;
-    if previous == exe && count == args.len() {
-        return Ok(raw.into());
-    }
-    args.insert(0, exe.into());
-    Ok(serde_json::to_string(&args)?)
-}
-fn replace_array(source: &str, raw: &str, command: String) -> String {
-    // RawValue borrows the command array directly from the original JSON.
-    let start = raw.as_ptr() as usize - source.as_ptr() as usize;
-    let mut updated = source.to_owned();
-    updated.replace_range(start..start + raw.len(), &command);
-    updated
+    let config: Config = serde_json::from_str(source)?;
+    Ok(config.mcp.servers.get(name).copied())
 }

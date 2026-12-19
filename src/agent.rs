@@ -41,12 +41,6 @@ pub struct Apply {
 }
 
 impl Apply {
-    pub fn reviewed(&self) -> Result<serde_json::Value, String> {
-        let preview = self.plan.preview()?;
-        registration::validate_decision(self, &preview)?;
-        Ok(preview)
-    }
-
     pub fn apply(&self) -> Result<serde_json::Value, String> {
         registration::apply(self).map_err(|error| error.to_string())
     }
@@ -70,7 +64,7 @@ pub enum Action {
         #[command(flatten)]
         request: Plan,
     },
-    /// Apply a reviewed OpenCode plan and optionally remove selected missing roots.
+    /// Show the manual command change for a reviewed OpenCode V2 plan.
     Apply {
         #[arg(value_parser = ["opencode"])]
         client: String,
@@ -90,6 +84,9 @@ pub enum Action {
         /// Back up and replace a differing installed skill.
         #[arg(long)]
         force: bool,
+        /// Print a configuration fragment without installing anything.
+        #[arg(long, conflicts_with = "force")]
+        print: bool,
     },
 }
 
@@ -110,7 +107,8 @@ impl Command {
                 root,
                 name,
                 force,
-            } => Self::install(client, root, name, force),
+                print,
+            } => Self::install(client, root, name, force, print),
         }
     }
 
@@ -119,12 +117,20 @@ impl Command {
         root: Vec<PathBuf>,
         name: String,
         force: bool,
+        print: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         validate_name(&name)?;
         let roots = canonical_roots(root)?;
         let executable = std::env::current_exe()?.canonicalize()?;
+        let fragment = registration::fragment(client, &name, &executable, &roots)?;
+        if print {
+            print!("{fragment}");
+            return Ok(());
+        }
         let skill = skill_destination(client)?;
-        register(client, &name, executable, roots)?;
+        let path = registration::config_path(client)?;
+        registration::create_config(&path, &fragment)?;
+        println!("Registered {name} in {}", path.display());
         install_skill(&skill, force)?;
         println!("Skill available at {}", skill.display());
         Ok(())
@@ -150,55 +156,6 @@ fn canonical_roots(roots: Vec<PathBuf>) -> Result<Vec<PathBuf>, Box<dyn std::err
         .collect::<Result<Vec<_>, _>>()?;
     crate::project::Roots::new(roots.clone())?;
     Ok(roots)
-}
-
-fn register(
-    client: Client,
-    name: &str,
-    executable: PathBuf,
-    roots: Vec<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let path = registration::config_path(client)?;
-    let _lock = registration_lock(&path)?;
-    if registration::update(&path, client, name, &executable, &roots)? {
-        return Ok(());
-    }
-    add_server(client, name, executable, roots)
-}
-
-fn registration_lock(path: &std::path::Path) -> Result<std::fs::File, Box<dyn std::error::Error>> {
-    let dir = path.parent().ok_or("Invalid config directory")?;
-    std::fs::create_dir_all(dir)?;
-    let lock = std::fs::File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join(".cargo-mcp.lock"))?;
-    lock.lock()?;
-    Ok(lock)
-}
-fn add_server(
-    client: Client,
-    name: &str,
-    executable: PathBuf,
-    roots: Vec<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut command = match client {
-        Client::Codex => std::process::Command::new("codex"),
-        Client::Opencode => std::process::Command::new("opencode"),
-    };
-    command.args(["mcp", "add", name]);
-    if matches!(client, Client::Opencode) {
-        command.arg("--global");
-    }
-    command.arg("--").arg(executable);
-    for root in roots {
-        command.arg("--root").arg(root);
-    }
-    if !command.status()?.success() {
-        return Err(std::io::Error::other("Client rejected the MCP registration").into());
-    }
-    Ok(())
 }
 
 fn install_skill(skill: &std::path::Path, force: bool) -> Result<(), Box<dyn std::error::Error>> {

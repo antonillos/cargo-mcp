@@ -85,7 +85,9 @@ From the Rust project you want to authorize, run the command for your client. Ea
 ~/.local/libexec/cargo-mcp/cargo-mcp agent install opencode --root "$PWD"
 ```
 
-Registration is global with the alias `cargo-mcp`. Choose a fresh alias with `--name` if that name is already in use. Reinstall with just the new `--root` to extend an existing cargo-mcp registration. Existing roots and client settings (including Codex `env` and OpenCode `environment`) are preserved in `config.toml` and `opencode.json`. For existing JSONC registrations, use the OpenCode preview and apply workflow below. Remove obsolete roots in the client configuration. An identical skill is left unchanged. Use `--force` to back up and replace a differing skill. Codex installs the skill under `~/.agents/skills`. OpenCode uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills`. Set `CARGO_MCP_SKILLS_DIR` to override the selected destination.
+Registration is global with the alias `cargo-mcp`. Use `--name` to choose another alias. Installation creates a new global configuration atomically and stops if the file already exists. Add `--print` to emit a standalone TOML fragment for Codex or a JSON fragment for OpenCode 2 without writing any files. Merge the server entry into your existing configuration and keep its existing roots and settings when updating it. For existing OpenCode registrations, you can also use the preview and apply workflow below.
+
+When installation creates the configuration, it installs the skill under `~/.agents/skills` for Codex or `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills` for OpenCode. Set `CARGO_MCP_SKILLS_DIR` to override the destination. Use `--force` to back up and replace a differing skill during installation.
 
 - **Codex** — merge [the TOML example](examples/codex.toml) into your Codex config or run `codex mcp add cargo-mcp -- /absolute/path/to/cargo-mcp --root /absolute/path/to/rust-project`. Check the registration with `codex mcp list`. [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **OpenCode 2** — merge [the JSON example](examples/opencode.json) into your OpenCode configuration. Start a session and call `cargo_capabilities` to verify the integration. On OpenCode 2.4.4, `opencode mcp list --standalone` can return an empty list during startup. Check again from a running session with `/mcps`. [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/)
@@ -114,23 +116,22 @@ For OpenCode, call `cargo_agent_plan` with an absolute `directory` and optional
 logs it to stderr, and starts with the remaining valid roots; any other root
 error still aborts startup, and the server fails when no configured root is
 usable. The preview is read-only: if the server cannot start, preview the same
-plan from the installed binary. To remove the stale root, apply a reviewed
-plan with `cargo_agent_apply` (or the CLI equivalent) once the user approves
-the removal.
+plan from the installed binary. To prepare a stale root removal, validate the
+reviewed plan with `cargo_agent_apply` or its CLI equivalent.
 
 ```sh
 ~/.local/libexec/cargo-mcp/cargo-mcp agent plan opencode --root "$PWD"
 ```
 
-The preview looks for the existing alias in `opencode.json` and
-`opencode.jsonc`. If both files define the alias, resolve the duplicate before
-applying changes. The preview shows the proposed argument addition. It reports up to 20 root issues and their total count.
+The preview looks for the existing alias under `mcp.servers` in the OpenCode V2
+files `opencode.json` and `opencode.jsonc`. If both files define the alias,
+resolve the duplicate before generating a plan. The preview shows the proposed
+argument addition and reports up to 20 root issues and their total count.
 Review missing or inaccessible roots before editing the registration.
-Both previews are read-only. To persist the reviewed addition, call
-`cargo_agent_apply` with the same `directory`, `name`, and returned `plan_id`.
-Optionally list exact paths marked `missing` in `remove_missing`. Review the
-persistent changes in the MCP form. If forms are unavailable or the server
-cannot start, use the CLI after approval.
+Call the read-only `cargo_agent_apply` with the same `directory`, `name`, and
+returned `plan_id` to validate the plan and prepare the manual change. Optionally
+list exact paths marked `missing` in `remove_missing`. The CLI provides the same
+result when the server cannot start.
 
 ```sh
 ~/.local/libexec/cargo-mcp/cargo-mcp agent apply opencode --root "$PWD" \
@@ -139,20 +140,25 @@ cannot start, use the CLI after approval.
 
 Omit `--remove-missing` to keep every existing root. Repeat it for each approved
 removal. If the configuration or reviewed root status changes, preview again.
-Resolve any remaining root issues before restarting OpenCode, then verify the
-original and added checkouts with `cargo_workspace`.
+When the result reports `manual_update_required`, open the file in `path` and
+replace only the `command` array under `mcp.servers.<name>` with the returned
+`command`. If the file changed since validation, generate a fresh plan before
+editing it. The status `unchanged` requires no edit. Resolve any remaining root
+issues before restarting OpenCode, then verify the original and added checkouts
+with `cargo_workspace`.
 
 In Codex, `codex mcp get cargo-mcp` shows the registered `--root` arguments.
 Ask the user whether to authorize just the missing trusted checkout before
-changing the registration. For example, to register both checkouts:
+changing the registration. To generate a fragment for both checkouts:
 
 ```sh
-~/.local/libexec/cargo-mcp/cargo-mcp agent install codex \
+~/.local/libexec/cargo-mcp/cargo-mcp agent install codex --print \
   --root /absolute/path/to/cargo-mcp \
   --root /absolute/path/to/ghbrief
 ```
 
-Reconnect the server and call `cargo_workspace` again for each checkout.
+Merge the printed arguments into the existing server entry, keeping any other
+roots and settings. Reconnect and call `cargo_workspace` again for each checkout.
 The MCP server reports the rejection and leaves the client configuration to
 the user or an agent with their approval. If the installed skill is outside
 the client's filesystem tool roots, use the [repository copy](skills/cargo-mcp/SKILL.md).

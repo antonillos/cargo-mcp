@@ -1,155 +1,138 @@
-#![cfg(unix)]
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+    sync::Barrier,
+};
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+fn install(root: &Path, client: &str, name: &str, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cargo-mcp"))
+        .args(["agent", "install", client, "--name", name, "--root"])
+        .arg(root)
+        .args(options)
+        .env("CODEX_HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("CARGO_MCP_SKILLS_DIR", root.join("skills"))
+        .env("PATH", root)
+        .output()
+        .unwrap()
+}
+
+const CLIENTS: [(&str, &str); 2] = [
+    ("codex", "config.toml"),
+    ("opencode", "opencode/opencode.json"),
+];
 
 #[test]
-fn repeated_install_extends_the_existing_registration() {
-    for (client, file, source) in [
-        (
-            "codex",
-            "config.toml",
-            r#"[mcp_servers.cargo-mcp]
-command = "/old/cargo-mcp"
-args = ["--root", "/existing"]
-enabled = false
-env = { LLVM_COV = "/custom" }
-"#,
-        ),
-        (
-            "opencode",
-            "opencode/opencode.json",
-            r#"{"mcp":{"cargo-mcp":{"type":"local","command":["/old/cargo-mcp","--root","/existing"],"environment":{"LLVM_COV":"/custom"}}}}"#,
-        ),
-        (
-            "opencode",
-            "opencode/opencode.json",
-            r#"{"mcp":{"servers":{"cargo-mcp":{"type":"local","command":["/old/cargo-mcp","--root","/existing"],"environment":{"LLVM_COV":"/custom"}}}}}"#,
-        ),
-    ] {
+fn concurrent_installs_publish_exactly_one_complete_config() {
+    for (client, file) in CLIENTS {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let config = root.join(file);
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-        fs::write(&config, source).unwrap();
-        let install = || {
-            Command::new(env!("CARGO_BIN_EXE_cargo-mcp"))
-                .args(["agent", "install", client, "--root"])
-                .arg(&root)
-                .env("CODEX_HOME", &root)
-                .env("XDG_CONFIG_HOME", &root)
-                .env("CARGO_MCP_SKILLS_DIR", root.join("skills"))
-                .env("PATH", &root)
-                .output()
-                .unwrap()
-        };
-        let output = install();
-        assert!(output.status.success(), "{output:?}");
-        let updated = fs::read_to_string(&config).unwrap();
-        assert!(updated.contains("/existing") && updated.contains("/custom"));
-        assert!(!updated.contains("/old/cargo-mcp"));
-        assert!(updated.contains(root.to_str().unwrap()));
-        assert!(install().status.success());
-        assert_eq!(updated, fs::read_to_string(&config).unwrap());
-        for command in ["/other/server", "/old/cargo-mcp.sh", "/old/cargo-mcp.py"] {
-            let conflict = source.replace("/old/cargo-mcp", command);
-            fs::write(&config, &conflict).unwrap();
-            let output = install();
-            assert!(!output.status.success());
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                stderr.contains("Alias belongs to another command"),
-                "{stderr}"
+        let root = dir.path();
+        let gate = Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                gate.wait();
+                install(root, client, "first", &[])
+            });
+            gate.wait();
+            let second = install(root, client, "second", &[]);
+            [first.join().unwrap(), second]
+        });
+        let config = fs::read(root.join(file)).unwrap();
+        for (alias, output) in ["first", "second"].into_iter().zip(&results) {
+            let fragment = install(root, client, alias, &["--print"]);
+            assert!(fragment.status.success(), "{fragment:?}");
+            assert_eq!(output.status.success(), config == fragment.stdout);
+            if !output.status.success() {
+                assert!(String::from_utf8_lossy(&output.stderr).contains("--print"));
+            }
+        }
+        assert_eq!(
+            results
+                .iter()
+                .filter(|output| output.status.success())
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn first_registration_preserves_a_custom_skill_unless_forced() {
+    for options in [&[][..], &["--force"][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let skill = root.join("skills/cargo-mcp/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "custom skill").unwrap();
+
+        let output = install(root, "codex", "cargo-mcp", options);
+        assert!(root.join("config.toml").is_file());
+        assert_eq!(output.status.success(), !options.is_empty(), "{output:?}");
+        if options.is_empty() {
+            assert_eq!(fs::read_to_string(&skill).unwrap(), "custom skill");
+        } else {
+            assert_eq!(
+                fs::read_to_string(&skill).unwrap(),
+                include_str!("../skills/cargo-mcp/SKILL.md")
             );
-            assert_eq!(conflict, fs::read_to_string(&config).unwrap());
+            let backup = fs::read_dir(skill.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("SKILL.md.bak.")
+                })
+                .unwrap();
+            assert_eq!(fs::read_to_string(backup).unwrap(), "custom skill");
         }
     }
 }
 
 #[test]
-fn installer_registers_both_clients_and_preserves_a_custom_skill() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let skills = root.join("skills");
-    for client in ["codex", "opencode"] {
-        let skill = if client == "opencode" {
-            root.join("config/opencode/skills/cargo-mcp/SKILL.md")
-        } else {
-            skills.join("cargo-mcp/SKILL.md")
-        };
-        let shim = root.join(client);
-        fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-        let install = || {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-mcp"));
-            command
-                .args(["agent", "install", client, "--root"])
-                .arg(root)
-                .env("CODEX_HOME", root.join("codex-config"))
-                .env("PATH", root);
-            if client == "opencode" {
-                command
-                    .env_remove("CARGO_MCP_SKILLS_DIR")
-                    .env("XDG_CONFIG_HOME", root.join("config"));
-            } else {
-                command.env("CARGO_MCP_SKILLS_DIR", &skills);
-            }
-            command.output().unwrap()
-        };
-        let output = install();
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let prefix = if client == "opencode" {
-            "mcp\nadd\ncargo-mcp\n--global\n--\n"
-        } else {
-            "mcp\nadd\ncargo-mcp\n--\n"
-        };
-        assert!(stdout.starts_with(prefix), "{stdout}");
-        assert!(stdout.contains(&format!(
-            "--root\n{}\n",
-            root.canonicalize().unwrap().display()
-        )));
-        assert_eq!(
-            fs::read_to_string(&skill).unwrap(),
-            include_str!("../skills/cargo-mcp/SKILL.md")
-        );
-        assert!(install().status.success());
-    }
-    let skill = skills.join("cargo-mcp/SKILL.md");
-    fs::write(&skill, "custom skill").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_cargo-mcp"))
-        .args(["agent", "install", "codex", "--root"])
-        .arg(root)
-        .env("CODEX_HOME", root.join("codex-config"))
-        .env("PATH", root)
-        .env("CARGO_MCP_SKILLS_DIR", &skills)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert_eq!(fs::read_to_string(&skill).unwrap(), "custom skill");
+fn print_preserves_existing_configs_and_creates_no_skill() {
+    for (client, file, original) in [
+        ("codex", "config.toml", "model = \"custom\"\n"),
+        (
+            "opencode",
+            "opencode/opencode.json",
+            "{\"model\":\"custom\"}",
+        ),
+        ("opencode", "opencode/opencode.jsonc", "{ /* custom */ }"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let config = root.join(file);
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, original).unwrap();
 
-    let forced = Command::new(env!("CARGO_BIN_EXE_cargo-mcp"))
-        .args(["agent", "install", "codex", "--force", "--root"])
-        .arg(root)
-        .env("CODEX_HOME", root.join("codex-config"))
-        .env("PATH", root)
-        .env("CARGO_MCP_SKILLS_DIR", &skills)
-        .output()
-        .unwrap();
-    assert!(forced.status.success(), "{forced:?}");
-    assert_eq!(
-        fs::read_to_string(&skill).unwrap(),
-        include_str!("../skills/cargo-mcp/SKILL.md")
-    );
-    let backups: Vec<_> = fs::read_dir(skill.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("SKILL.md.bak.")
-        })
-        .collect();
-    assert_eq!(backups.len(), 1);
-    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), "custom skill");
+        let rejected = install(root, client, "custom.alias", &[]);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("--print"));
+        let printed = install(root, client, "custom.alias", &["--print"]);
+        assert!(printed.status.success(), "{printed:?}");
+        let fragment = String::from_utf8(printed.stdout).unwrap();
+        if client == "codex" {
+            let doc = fragment.parse::<toml_edit::DocumentMut>().unwrap();
+            assert_eq!(
+                doc["mcp_servers"]["custom.alias"]["args"]
+                    .as_array()
+                    .unwrap()
+                    .get(0)
+                    .unwrap()
+                    .as_str(),
+                Some("--root")
+            );
+        } else {
+            let doc: serde_json::Value = serde_json::from_str(&fragment).unwrap();
+            assert_eq!(
+                doc["mcp"]["servers"]["custom.alias"]["command"][1],
+                "--root"
+            );
+        }
+        assert_eq!(fs::read_to_string(config).unwrap(), original);
+        assert!(!root.join("skills").exists());
+    }
 }

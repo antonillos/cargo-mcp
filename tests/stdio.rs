@@ -230,11 +230,11 @@ fn worktrees_over_stdio() {
     assert_eq!(covered["diff"], "");
     let args = json!({"directory":b,"name":"local","plan_id":preview["plan_id"]});
     call(102, "cargo_agent_apply", args);
-    assert!(
-        receive()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("elicitation")
+    let change = receive()["result"]["structuredContent"].clone();
+    assert_eq!(change["status"], "manual_update_required");
+    assert_eq!(
+        change["command"],
+        json!([exe, "--root", a, "--root", a.join("removed"), "--root", b])
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
     let apply = |remove: &Path| {
@@ -262,16 +262,39 @@ fn worktrees_over_stdio() {
     fs::write(&path, &source).unwrap();
     let applied = apply(&removed);
     assert!(applied.status.success(), "{applied:?}");
-    let saved = fs::read_to_string(&path).unwrap();
-    assert!(saved.starts_with("// Keep this comment\n"));
-    assert!(saved.ends_with(",\n}\n"));
-    assert!(saved.contains("/* command note */"));
-    assert!(saved.contains(&json!([exe, "--root", a, "--root", b]).to_string()[1..]));
+    let change: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(change["status"], "manual_update_required");
+    assert_eq!(change["path"], json!(path.canonicalize().unwrap()));
+    assert_eq!(change["name"], "local");
+    assert_eq!(change["command"], json!([exe, "--root", a, "--root", b]));
+    assert_eq!(change["removed"], json!([removed]));
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
     assert_eq!(
         fs::read_to_string(config.join("opencode.json")).unwrap(),
         "{}"
     );
-    assert!(!apply(&removed).status.success());
+    assert!(!config.join(".cargo-mcp.lock").exists());
+    assert!(apply(&removed).status.success());
+
+    let json_path = config.join("opencode.json");
+    let duplicate = json!({"mcp":{"servers":{"local":{"command":[exe, "--root", a]}}}});
+    fs::write(&json_path, duplicate.to_string()).unwrap();
+    let conflict = apply(&removed);
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("both JSON and JSONC"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert_eq!(
+        fs::read_to_string(&json_path).unwrap(),
+        duplicate.to_string()
+    );
+
+    fs::remove_file(&path).unwrap();
+    let flat = json!({"mcp":{"local":{"command":[exe, "--root", a]}}});
+    fs::write(&json_path, flat.to_string()).unwrap();
+    let unsupported = apply(&removed);
+    assert!(!unsupported.status.success());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("mcp.servers"));
+    assert_eq!(fs::read_to_string(&json_path).unwrap(), flat.to_string());
     call(
         2,
         "cargo_check",
@@ -639,7 +662,7 @@ fn confirms_only_one_checkout_call() {
     fs::create_dir(&config).unwrap();
     let path = config.join("opencode.json");
     let exe = format!("cargo-mcp{}", std::env::consts::EXE_SUFFIX);
-    let original = json!({"mcp":{"cargo-mcp":{"command":[exe, "--root", allowed.path(), "--root", config.join("missing")], "enabled":true}}}).to_string();
+    let original = json!({"mcp":{"servers":{"cargo-mcp":{"type":"local","command":[exe, "--root", allowed.path(), "--root", config.join("missing")], "disabled":false}}}}).to_string();
     fs::write(&path, &original).unwrap();
     let mut child = Command::new(BIN)
         .env("XDG_CONFIG_HOME", allowed.path())
@@ -680,35 +703,33 @@ fn confirms_only_one_checkout_call() {
     )
     .unwrap();
     let plan = receive();
-    for (id, allow) in [(11, false), (12, true)] {
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
-            "name":"cargo_agent_apply","arguments":{"directory":directory,"plan_id":plan["result"]["structuredContent"]["plan_id"]}
-        }})).unwrap();
-        let prompt = receive();
-        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-        assert!(
-            prompt["params"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("Persist OpenCode")
-        );
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"allow":allow}}})).unwrap();
-        let response = receive();
-        if allow {
-            assert_eq!(
-                response["result"]["structuredContent"]["status"], "applied",
-                "{response}"
-            );
-            let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(
-                saved["mcp"]["cargo-mcp"],
-                json!({"command":[exe,"--root",allowed.path(),"--root",config.join("missing"),"--root",directory],"enabled":true})
-            );
-        } else {
-            assert!(response["error"].is_object());
-            assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        }
-    }
+    let args =
+        json!({"directory":directory,"plan_id":plan["result"]["structuredContent"]["plan_id"]});
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{
+            "name":"cargo_agent_apply","arguments":args
+        }})
+    )
+    .unwrap();
+    let response = receive();
+    let change = &response["result"]["structuredContent"];
+    assert_eq!(change["status"], "manual_update_required", "{response}");
+    assert_eq!(
+        change["command"],
+        json!([
+            exe,
+            "--root",
+            allowed.path(),
+            "--root",
+            config.join("missing"),
+            "--root",
+            directory
+        ])
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(!config.join(".cargo-mcp.lock").exists());
     for (id, action, allow) in [
         (1, "accept", true),
         (2, "accept", false),

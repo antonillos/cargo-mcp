@@ -17,14 +17,6 @@ pub(super) fn mask(source: &str) -> Result<String, &'static str> {
     String::from_utf8(masked).map_err(|_| "Invalid OpenCode JSONC encoding")
 }
 
-pub(super) fn comments(source: &str) -> Result<String, &'static str> {
-    let (comments, _) = scan(source.as_bytes())?;
-    Ok(comments
-        .into_iter()
-        .map(|span| format!("{}\n", &source[span]))
-        .collect())
-}
-
 type Tokens = (Vec<Range<usize>>, Vec<usize>);
 
 fn scan(bytes: &[u8]) -> Result<Tokens, &'static str> {
