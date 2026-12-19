@@ -686,7 +686,7 @@ fn confirms_only_one_checkout_call() {
     use base64::prelude::*;
     assert_eq!(
         BASE64_STANDARD.decode(data).unwrap(),
-        include_bytes!("../logo.svg")
+        include_bytes!("../mcp-icon.svg")
     );
     writeln!(
         input,

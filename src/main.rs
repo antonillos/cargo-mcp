@@ -512,7 +512,7 @@ impl ServerHandler for Server {
         info.server_info.name = env!("CARGO_PKG_NAME").into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();
         use base64::prelude::*;
-        let logo = BASE64_STANDARD.encode(include_bytes!("../logo.svg"));
+        let logo = BASE64_STANDARD.encode(include_bytes!("../mcp-icon.svg"));
         info.server_info.icons = Some(vec![
             rmcp::model::Icon::new(format!("data:image/svg+xml;base64,{logo}"))
                 .with_mime_type("image/svg+xml")
