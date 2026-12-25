@@ -181,6 +181,30 @@ impl Operation {
     }
 }
 
+fn local_path_packages(metadata: &Value) -> Vec<String> {
+    let members = metadata["workspace_members"].as_array();
+    metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| package.get("source") == Some(&Value::Null))
+        .filter(|package| !members.is_some_and(|ids| ids.contains(&package["id"])))
+        .filter_map(|package| package["name"].as_str().map(str::to_owned))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn crap_coverage_args(
+    packages: &[String],
+    all_targets: bool,
+) -> impl Iterator<Item = &'static str> {
+    ["--include-build-script"]
+        .into_iter()
+        .chain((!packages.is_empty()).then_some("--no-rustc-wrapper"))
+        .chain((!all_targets).then_some("--all-targets"))
+}
+
 fn selected_packages(data: &Value, exclude: &[String]) -> Result<Vec<String>, String> {
     let names: Vec<_> = data["packages"]
         .as_array()
@@ -688,6 +712,38 @@ impl Roots {
             .is_some_and(|scope| scope == relative)
     }
 
+    async fn crap_metadata(check: &Check, manifest: &Path) -> Result<Value, String> {
+        let mut command = check.project.command("cargo");
+        command
+            .args(["metadata", "--format-version=1", "--manifest-path"])
+            .arg(manifest);
+        command.args(
+            check
+                .args(Operation::Crap)?
+                .into_iter()
+                .skip(1)
+                .filter(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "--locked"
+                            | "--offline"
+                            | "--frozen"
+                            | "--all-features"
+                            | "--no-default-features"
+                    ) || arg.starts_with("--features=")
+                }),
+        );
+        if let Some(target) = &check.target {
+            command.arg("--filter-platform").arg(target);
+        }
+        let error = |detail| format!("Could not resolve dependencies for CRAP coverage: {detail}");
+        let out = command.output().await.map_err(|e| error(e.to_string()))?;
+        if !out.status.success() {
+            return Err(error(String::from_utf8_lossy(&out.stderr).into_owned()));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| error(e.to_string()))
+    }
+
     async fn measure_crap(
         &self,
         check: &Check,
@@ -703,16 +759,16 @@ impl Roots {
             .as_deref()
             .and_then(|path| Self::skip_budget(check, root, path, metadata));
         let applied = baseline.clone().filter(|_| reason.is_none());
+        let packages = local_path_packages(&Self::crap_metadata(check, manifest).await?);
         let mut coverage = p.coverage_command();
         coverage.args(args).arg("--manifest-path").arg(manifest);
-        if !check.all_targets {
-            coverage.arg("--all-targets");
-        }
+        coverage.args(crap_coverage_args(&packages, check.all_targets));
         let mut result =
             crate::crap::measure(coverage, p.command("cargo"), root, directory, applied)
                 .await
                 .map_err(|e| e.to_string())?;
         Self::report_budget_scope(&mut result, baseline.as_deref(), reason);
+        Self::report_local_path_coverage(&mut result, &packages);
         result["environment"] = json!({
             "os": std::env::consts::OS,
             "architecture": std::env::consts::ARCH,
@@ -720,6 +776,11 @@ impl Roots {
             "versions": self.versions(p.clone()).await.ok(),
         });
         Ok(result)
+    }
+    fn report_local_path_coverage(result: &mut Value, packages: &[String]) {
+        if !packages.is_empty() {
+            result["local_path_coverage"] = json!({"packages": packages});
+        }
     }
     fn report_budget_scope(result: &mut Value, baseline: Option<&Path>, reason: Option<&str>) {
         if let Some(path) = baseline {
@@ -898,6 +959,7 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
         "gate",
         "environment",
         "baseline_path",
+        "local_path_coverage",
         "top",
         "functions",
         "truncated",

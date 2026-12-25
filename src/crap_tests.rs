@@ -1,5 +1,64 @@
 use super::*;
 
+fn summarize(report: &Value, limit: Option<u64>) -> io::Result<Value> {
+    super::summarize(report, limit, Path::new("."), &FunctionRecords::new())
+}
+
+#[test]
+fn diagnostics_reject_files_missing_from_either_side() {
+    for (kind, file) in [("source_only", "build.rs"), ("lcov_only", "other.rs")] {
+        let mut report = json!({"entries":[{"crap":1,"coverage":100}]});
+        report["diagnostics"][kind] = json!({"count":1,"examples":[file]});
+        let error = summarize_with_lcov(&report, None, Path::new("."), Path::new("unused"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(kind));
+        assert!(error.contains(file));
+    }
+}
+
+#[test]
+fn compiled_out_requires_a_source_record_without_a_function_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lcov = root.join("coverage.lcov");
+    std::fs::write(
+        &lcov,
+        format!(
+            "SF:{}\nFN:3,main\nFN:11,build_stamp\nend_of_record\n",
+            root.join("build.rs").display()
+        ),
+    )
+    .unwrap();
+    let mut report = json!({
+        "diagnostics":{"source_only":{"count":0},"lcov_only":{"count":0}},
+        "entries":[
+            {"file":"./build.rs","line":3,"crap":1,"coverage":100},
+            {"file":"./build.rs","line":11,"crap":1,"coverage":100},
+            {"file":"./build.rs","line":18,"crap":null,"coverage":null}
+        ]
+    });
+    let result = summarize_with_lcov(&report, Some(0), root, &lcov).unwrap();
+    assert_eq!(result["status"], "succeeded");
+    assert_eq!(
+        result["compiled_out"],
+        json!([{"file":"./build.rs","line":18}])
+    );
+    for entry in [
+        json!({"file":"./build.rs","line":11,"coverage":null}),
+        json!({"file":"./missing.rs","line":18,"coverage":null}),
+        json!({"file":"./build.rs","line":18}),
+    ] {
+        report["entries"][2] = entry;
+        assert_eq!(
+            summarize_with_lcov(&report, None, root, &lcov)
+                .unwrap_err()
+                .to_string(),
+            "Missing coverage in CRAP report"
+        );
+    }
+}
+
 #[test]
 fn respects_threshold_and_baseline_and_rejects_missing_data() {
     let report = json!({"entries":[{"crap":8.0,"coverage":0.0},{"crap":8.01,"cyclomatic":5,"coverage":20.0}]});

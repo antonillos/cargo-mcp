@@ -2,6 +2,35 @@ use super::*;
 use std::fs;
 
 #[test]
+fn local_path_coverage_selects_only_unique_nonmember_path_packages() {
+    let metadata = json!({
+        "workspace_members": ["app"],
+        "packages": [
+            {"id": "app", "name": "app", "source": null},
+            {"id": "registry", "name": "registry", "source": "registry+https://example.com"},
+            {"id": "patch", "name": "patched-pkg", "source": null},
+            {"id": "another-patch", "name": "patched-pkg", "source": null},
+            {"id": "other", "name": "other", "source": null}
+        ]
+    });
+    let packages = local_path_packages(&metadata);
+    assert_eq!(packages, ["other", "patched-pkg"]);
+    assert_eq!(
+        crap_coverage_args(&packages, true).collect::<Vec<_>>(),
+        ["--include-build-script", "--no-rustc-wrapper"]
+    );
+    assert_eq!(
+        crap_coverage_args(&[], false).collect::<Vec<_>>(),
+        ["--include-build-script", "--all-targets"]
+    );
+    let mut result = json!({});
+    Roots::report_local_path_coverage(&mut result, &[]);
+    assert_eq!(result, json!({}));
+    Roots::report_local_path_coverage(&mut result, &packages);
+    assert_eq!(result["local_path_coverage"]["packages"], json!(packages));
+}
+
+#[test]
 fn verify_reports_llvm_errors_from_the_log_tail() {
     let dir = tempfile::tempdir().unwrap();
     for (message, hint) in [
@@ -355,7 +384,7 @@ fn verify_format_respects_excluded_members() {
 }
 
 #[tokio::test]
-async fn coverage_setup_propagates_launch_failure_with_or_without_budget() {
+async fn local_path_coverage_fails_closed_when_metadata_cannot_launch() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let roots = Roots::new(vec![root.clone()]).unwrap();
@@ -369,13 +398,12 @@ async fn coverage_setup_propagates_launch_failure_with_or_without_budget() {
         }
         check.all_targets = all_targets;
         let args = check.args(Operation::Crap).unwrap();
-        assert!(
-            roots
-                .measure_crap(&check, &manifest, &json!({}), args, root.clone())
-                .await
-                .is_err()
-        );
-        assert!(root.join("stderr").exists());
+        let error = roots
+            .measure_crap(&check, &manifest, &json!({}), args, root.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains("Could not resolve dependencies for CRAP coverage"));
+        assert!(!root.join("stderr").exists());
     }
 }
 

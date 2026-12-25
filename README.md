@@ -205,7 +205,17 @@ selection scope, up to 16 selected package names, the total package count, and
 the requested toolchain. The full formatting diff remains available through
 `cargo_logs`. For `cargo_verify`, read the `fmt` stage.
 
-CRAP rejects reports containing any function without numeric coverage, even when the function has a numeric CRAP score and the warning budget is satisfied. This is intentional: reports that previously succeeded with missing or null coverage now fail, including without a baseline.
+CRAP automatically passes `--include-build-script` to include build scripts in
+coverage. It fails closed when analyzed source files are missing from the
+coverage report or when coverage files are not analyzed, even without a
+baseline. Missing per-function coverage also fails, except when the file has
+a coverage record and the function has no LCOV function record (for example,
+`cfg(windows)` code on macOS). CRAP lists those locations in `compiled_out`.
+When Cargo resolves local path dependencies outside the workspace, including
+vendored `[patch.crates-io]` targets, CRAP disables the workspace-only rustc
+wrapper to instrument them alongside workspace code and lists their package
+names in `local_path_coverage.packages`. With `--target` in this mode,
+coverage for proc macros and build scripts is unavailable.
 
 Install optional Cargo tools on the server's PATH. For this project's pinned CI versions and CRAP budget see [the verification workflow](.github/workflows/verify.yml) and [the baseline](tools/crap/baseline.json).
 
