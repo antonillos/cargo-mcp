@@ -215,7 +215,15 @@ When Cargo resolves local path dependencies outside the workspace, including
 vendored `[patch.crates-io]` targets, CRAP disables the workspace-only rustc
 wrapper to instrument them alongside workspace code and lists their package
 names in `local_path_coverage.packages`. With `--target` in this mode,
-coverage for proc macros and build scripts is unavailable.
+coverage for proc macros and build scripts is unavailable. CRAP regenerates
+the LCOV report with the local dependencies' compiled rlibs as extra objects,
+without rerunning tests. This reports real zero coverage for instrumented
+functions that were not linked into the test binaries. Source files absent
+from the regenerated report are listed in `not_compiled` only for local packages
+whose rlib was included. Other file mismatches still fail the measurement.
+This requires cargo-llvm-cov 0.9.3 or later for `--object`. Older versions
+that reject the flag, including the current CI pin of 0.9.2, retain the
+original LCOV report and missing-file checks.
 
 Install optional Cargo tools on the server's PATH. For this project's pinned CI versions and CRAP budget see [the verification workflow](.github/workflows/verify.yml) and [the baseline](tools/crap/baseline.json).
 

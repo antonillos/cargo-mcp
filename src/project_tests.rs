@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 
 #[test]
-fn local_path_coverage_selects_only_unique_nonmember_path_packages() {
+fn local_path_coverage_selects_only_nonmember_path_packages() {
     let metadata = json!({
         "workspace_members": ["app"],
         "packages": [
@@ -13,8 +13,42 @@ fn local_path_coverage_selects_only_unique_nonmember_path_packages() {
             {"id": "other", "name": "other", "source": null}
         ]
     });
-    let packages = local_path_packages(&metadata);
+    let selected: Vec<_> = local_path_packages(&metadata)
+        .map(|package| &package["id"])
+        .collect();
+    assert_eq!(
+        selected,
+        [&json!("patch"), &json!("another-patch"), &json!("other")]
+    );
+    let check: Check = serde_json::from_value(
+        json!({"directory":".", "locked":true,"target":"example-target","profile":"release"}),
+    )
+    .unwrap();
+    let args = check.args(Operation::Crap).unwrap();
+    let (packages, dependencies) =
+        dependency_coverage(&check, Path::new("Cargo.toml"), &args, &metadata);
     assert_eq!(packages, ["other", "patched-pkg"]);
+    let report = dependencies.unwrap().report;
+    assert!(
+        report.as_std().get_args().collect::<Vec<_>>().ends_with(
+            &[
+                "llvm-cov",
+                "report",
+                "--include-build-script",
+                "--manifest-path",
+                "Cargo.toml",
+                "--locked",
+                "--target=example-target",
+                "--profile=release",
+            ]
+            .map(std::ffi::OsStr::new)
+        )
+    );
+    assert!(
+        dependency_coverage(&check, Path::new("Cargo.toml"), &args, &json!({}))
+            .1
+            .is_none()
+    );
     assert_eq!(
         crap_coverage_args(&packages, true).collect::<Vec<_>>(),
         ["--include-build-script", "--no-rustc-wrapper"]

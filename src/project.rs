@@ -181,18 +181,14 @@ impl Operation {
     }
 }
 
-fn local_path_packages(metadata: &Value) -> Vec<String> {
+fn local_path_packages(metadata: &Value) -> impl Iterator<Item = &Value> {
     let members = metadata["workspace_members"].as_array();
     metadata["packages"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|package| package.get("source") == Some(&Value::Null))
-        .filter(|package| !members.is_some_and(|ids| ids.contains(&package["id"])))
-        .filter_map(|package| package["name"].as_str().map(str::to_owned))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
+        .filter(move |package| !members.is_some_and(|ids| ids.contains(&package["id"])))
 }
 
 fn crap_coverage_args(
@@ -203,6 +199,47 @@ fn crap_coverage_args(
         .into_iter()
         .chain((!packages.is_empty()).then_some("--no-rustc-wrapper"))
         .chain((!all_targets).then_some("--all-targets"))
+}
+
+fn dependency_coverage<'a>(
+    check: &Check,
+    manifest: &Path,
+    args: &[String],
+    metadata: &'a Value,
+) -> (Vec<String>, Option<crate::crap::DependencyCoverage<'a>>) {
+    let local_packages: Vec<_> = local_path_packages(metadata).collect();
+    let packages: Vec<_> = local_packages
+        .iter()
+        .filter_map(|package| package["name"].as_str().map(str::to_owned))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let dependencies = (!local_packages.is_empty()).then(|| {
+        let mut report = check.project.coverage_command();
+        report
+            .args([
+                "llvm-cov",
+                "report",
+                "--include-build-script",
+                "--manifest-path",
+            ])
+            .arg(manifest)
+            .args(args.iter().filter(|arg| report_context_arg(arg)));
+        crate::crap::DependencyCoverage {
+            report,
+            target: check.target.clone(),
+            profile: check.profile.clone(),
+            packages: local_packages,
+        }
+    });
+    (packages, dependencies)
+}
+
+fn report_context_arg(arg: &str) -> bool {
+    matches!(arg, "--workspace" | "--locked" | "--offline" | "--frozen")
+        || ["--package=", "--target=", "--profile="]
+            .iter()
+            .any(|flag| arg.starts_with(flag))
 }
 
 fn selected_packages(data: &Value, exclude: &[String]) -> Result<Vec<String>, String> {
@@ -753,20 +790,27 @@ impl Roots {
         directory: PathBuf,
     ) -> Result<Value, String> {
         let p = &check.project;
-        let root = manifest.parent().ok_or("Missing project directory")?;
-        let baseline = self.crap_baseline(root)?;
+        let (root, baseline) = self.crap_project(manifest)?;
         let reason = baseline
             .as_deref()
             .and_then(|path| Self::skip_budget(check, root, path, metadata));
         let applied = baseline.clone().filter(|_| reason.is_none());
-        let packages = local_path_packages(&Self::crap_metadata(check, manifest).await?);
+        let dependency_metadata = Self::crap_metadata(check, manifest).await?;
+        let (packages, dependencies) =
+            dependency_coverage(check, manifest, &args, &dependency_metadata);
         let mut coverage = p.coverage_command();
         coverage.args(args).arg("--manifest-path").arg(manifest);
         coverage.args(crap_coverage_args(&packages, check.all_targets));
-        let mut result =
-            crate::crap::measure(coverage, p.command("cargo"), root, directory, applied)
-                .await
-                .map_err(|e| e.to_string())?;
+        let mut result = crate::crap::measure(
+            coverage,
+            p.command("cargo"),
+            root,
+            directory,
+            applied,
+            dependencies,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         Self::report_budget_scope(&mut result, baseline.as_deref(), reason);
         Self::report_local_path_coverage(&mut result, &packages);
         result["environment"] = json!({
@@ -791,6 +835,11 @@ impl Roots {
         {
             result["gate"]["skipped_reason"] = json!(reason);
         }
+    }
+
+    fn crap_project<'a>(&self, manifest: &'a Path) -> Result<(&'a Path, Option<PathBuf>), String> {
+        let root = manifest.parent().ok_or("Missing project directory")?;
+        self.crap_baseline(root).map(|baseline| (root, baseline))
     }
 
     fn crap_baseline(&self, directory: &Path) -> Result<Option<PathBuf>, String> {
@@ -960,6 +1009,7 @@ fn stage_summary(stage: &str, result: &Value) -> Value {
         "environment",
         "baseline_path",
         "local_path_coverage",
+        "not_compiled",
         "top",
         "functions",
         "truncated",
