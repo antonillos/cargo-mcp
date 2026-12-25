@@ -112,6 +112,9 @@ fn summarize(report: &Value, limit: Option<u64>) -> io::Result<Value> {
         .ok_or_else(|| io::Error::other("Empty CRAP report"))?;
     let mut findings = Vec::new();
     for entry in entries {
+        if !entry["coverage"].is_number() {
+            return Err(io::Error::other("Missing coverage in CRAP report"));
+        }
         let score = entry["crap"]
             .as_f64()
             .ok_or_else(|| io::Error::other("Missing coverage in CRAP report"))?;

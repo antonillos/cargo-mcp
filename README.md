@@ -205,6 +205,8 @@ selection scope, up to 16 selected package names, the total package count, and
 the requested toolchain. The full formatting diff remains available through
 `cargo_logs`. For `cargo_verify`, read the `fmt` stage.
 
+CRAP rejects reports containing any function without numeric coverage, even when the function has a numeric CRAP score and the warning budget is satisfied. This is intentional: reports that previously succeeded with missing or null coverage now fail, including without a baseline.
+
 Install optional Cargo tools on the server's PATH. For this project's pinned CI versions and CRAP budget see [the verification workflow](.github/workflows/verify.yml) and [the baseline](tools/crap/baseline.json).
 
 `cargo_clean` requires the workspace's own `target` directory. Dedicate this directory to build artifacts. `cargo_verify` accepts exact workspace member names in `exclude`.

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn respects_threshold_and_baseline_and_rejects_missing_data() {
-    let report = json!({"entries":[{"crap":8.0},{"crap":8.01,"cyclomatic":5,"coverage":20.0}]});
+    let report = json!({"entries":[{"crap":8.0,"coverage":0.0},{"crap":8.01,"cyclomatic":5,"coverage":20.0}]});
     let passed = summarize(&report, Some(1)).unwrap();
     assert_eq!(passed["top"][0]["complexity"], 5);
     assert_eq!(passed["top"][0]["coverage"], 20.0);
@@ -18,7 +18,19 @@ fn respects_threshold_and_baseline_and_rejects_missing_data() {
     assert_eq!(summarize(&report, Some(0)).unwrap()["status"], "failed");
     assert_eq!(summarize(&report, None).unwrap()["warnings"], 1);
     assert!(summarize(&json!({"entries":[]}), None).is_err());
-    assert!(summarize(&json!({"entries":[{"crap":null}]}), None).is_err());
+    for entry in [
+        json!({"crap": null, "coverage": 100}),
+        json!({"crap": 1, "coverage": null}),
+        json!({"crap": 1}),
+    ] {
+        for limit in [None, Some(0)] {
+            let report = json!({"entries":[entry]});
+            assert_eq!(
+                summarize(&report, limit).unwrap_err().to_string(),
+                "Missing coverage in CRAP report"
+            );
+        }
+    }
 }
 
 #[test]
@@ -39,7 +51,11 @@ fn enforces_project_and_base_budgets() {
     };
     write(&baseline, 1);
     write(&base, 0);
-    std::fs::write(report, json!({"entries":[{"crap":9}]}).to_string()).unwrap();
+    std::fs::write(
+        report,
+        json!({"entries":[{"crap":9,"coverage":0}]}).to_string(),
+    )
+    .unwrap();
     enforce(root, None).unwrap();
     assert!(
         enforce(root, Some(&base))
@@ -69,7 +85,7 @@ async fn combines_runner_counts_and_analyzer_report() {
     };
     let result = measure(
         output("test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"),
-        output(r#"{"entries":[{"crap":3}]}"#),
+        output(r#"{"entries":[{"crap":3,"coverage":100}]}"#),
         dir.path(),
         dir.path().to_owned(),
         None,
