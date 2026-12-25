@@ -526,7 +526,7 @@ impl ServerHandler for Server {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     if let Some(command) = cli.command {
-        return command.run();
+        return command.run().await;
     }
     if cli.check_crap {
         crap::enforce(&cli.root[0], cli.base_baseline.as_deref())?;

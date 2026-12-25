@@ -184,6 +184,22 @@ For routine verification call `cargo_verify` with `directory`. Use `locked: true
 
 Queries return compact reports. Long-running commands accept `background: true` and an optional `timeout_seconds`. Prefer foreground operations when the client can wait. For background jobs, call `cargo_status` with the `execution_id` and `wait_seconds` (1–30). In Code Mode, make at most one status call per execution per block. Return the snapshot and end the block if the job is still active. While a job is active, `cargo_status` returns at most one snapshot per second per execution. Concurrent queries may wait longer. Terminal results bypass the limit. `cargo_jobs` reports per-job status counters. Use `cargo_logs` for the relevant stream and follow `next_offset` as needed. For verification logs also pass the stage name `fmt`, `clippy`, or `test`. Logs and job history are scoped to one server session. Full descendant cancellation is implemented on Unix.
 
+### CLI verification
+
+Run the same verification pipeline as the MCP `cargo_verify` tool in CI without
+starting an MCP server:
+
+```sh
+cargo-mcp verify --directory /absolute/path/to/project --locked --all-targets --deny-warnings --crap
+```
+
+The directory must be absolute and trusted. The flags shown are optional;
+`--test-filter <FILTER>` selects tests and is incompatible with `--crap`.
+Verification prints the same structured result as pretty JSON. It exits 0
+only if all stages pass, including the CRAP budget and fail-closed coverage
+checks when enabled. A verification failure exits 1. The CLI removes temporary
+job logs when it exits, so retain stdout for the CI report.
+
 ## Optional tools
 
 | Operation | Requirement |

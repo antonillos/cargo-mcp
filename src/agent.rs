@@ -1,4 +1,4 @@
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[path = "registration.rs"]
@@ -53,6 +53,71 @@ pub enum Command {
         #[command(subcommand)]
         action: Action,
     },
+    /// Run the same verification gate as the MCP server and print JSON.
+    Verify(Verify),
+}
+
+#[derive(Args)]
+pub struct Verify {
+    /// Absolute path of the trusted project directory.
+    #[arg(long)]
+    directory: PathBuf,
+    #[arg(long)]
+    locked: bool,
+    #[arg(long)]
+    all_targets: bool,
+    #[arg(long)]
+    deny_warnings: bool,
+    /// Run tests under LLVM coverage and apply the project's CRAP budget.
+    #[arg(long)]
+    crap: bool,
+    #[arg(long)]
+    test_filter: Option<String>,
+}
+
+impl Verify {
+    fn roots(&self) -> Result<crate::project::Roots, String> {
+        if !self.directory.is_absolute() {
+            return Err("--directory must be an absolute path".into());
+        }
+        crate::project::Roots::new(vec![self.directory.clone()])
+    }
+
+    async fn execute(self) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let roots = self.roots()?;
+        let check = serde_json::from_value(serde_json::json!({
+            "directory": self.directory,
+            "locked": self.locked,
+            "all_targets": self.all_targets,
+            "deny_warnings": self.deny_warnings,
+            "crap": self.crap,
+            "test_filter": self.test_filter,
+        }))?;
+        let jobs = crate::jobs::Registry::new()?;
+        Ok(jobs
+            .submit(roots, check, crate::project::Operation::Verify)
+            .await?)
+    }
+}
+
+fn report_verification(value: serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
+    let succeeded = value["status"] == "succeeded";
+    let error = value["stages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|stage| stage["error"].as_str())
+        .or_else(|| value["error"].as_str());
+    let failure = (!succeeded).then(|| {
+        error
+            .unwrap_or("Verification failed; see the JSON result on stdout")
+            .to_owned()
+    });
+    print_result(value)?;
+    match failure {
+        Some(message) => Err(message.into()),
+        None => Ok(()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -97,8 +162,14 @@ pub enum Client {
 }
 
 impl Command {
-    pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
-        let Self::Agent { action } = self;
+    pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
+        match self {
+            Self::Agent { action } => Self::run_agent(action),
+            Self::Verify(verify) => report_verification(verify.execute().await?),
+        }
+    }
+
+    fn run_agent(action: Action) -> Result<(), Box<dyn std::error::Error>> {
         match action {
             Action::Plan { request, .. } => print_result(request.preview()?),
             Action::Apply { request, .. } => print_result(request.apply()?),
