@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -28,9 +29,50 @@ fn optional_hint(binary: &str) -> &'static str {
     }
 }
 
+fn cargo_path() -> Option<OsString> {
+    effective_path(
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("CARGO_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+fn effective_path(
+    path: Option<&OsStr>,
+    cargo_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<OsString> {
+    let cargo_bin = cargo_home
+        .map(Path::new)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("bin"))
+        .or_else(|| {
+            home.map(Path::new)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(".cargo").join("bin"))
+        });
+    if let Some(cargo_bin) = cargo_bin {
+        let mut dirs: Vec<_> = path
+            .filter(|value| !value.is_empty())
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .collect();
+        if !dirs.contains(&cargo_bin) {
+            dirs.push(cargo_bin);
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                return Some(joined);
+            }
+        }
+    }
+    path.map(OsStr::to_os_string)
+}
+
 pub fn on_path(name: &str) -> bool {
     use std::fs;
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| {
+    let Some(path) = cargo_path() else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| {
         let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         fs::metadata(path).is_ok_and(|m| {
             #[cfg(unix)]
@@ -1110,6 +1152,9 @@ impl Project {
 
     fn base_command(&self, name: &str) -> Command {
         let mut cmd = Command::new(name);
+        if let Some(path) = cargo_path() {
+            cmd.env("PATH", path);
+        }
         cmd.current_dir(&self.directory)
             .envs(&self.env)
             .stdin(Stdio::null())

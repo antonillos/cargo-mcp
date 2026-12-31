@@ -798,6 +798,7 @@ fn optional_tools_validate_directory_before_reporting_availability() {
         .arg("--root")
         .arg(allowed.path())
         .env("PATH", allowed.path())
+        .env("CARGO_HOME", allowed.path().join("empty-cargo-home"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

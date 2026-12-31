@@ -1,6 +1,69 @@
 use super::*;
 use std::fs;
 
+fn absolute_test_root() -> &'static Path {
+    if cfg!(windows) {
+        Path::new(r"C:\cargo-path-test")
+    } else {
+        Path::new("/cargo-path-test")
+    }
+}
+
+#[test]
+fn effective_path_appends_cargo_home_after_existing_entries() {
+    let root = absolute_test_root();
+    let system_bin = root.join("system").join("bin");
+    let cargo_home = root.join("cargo");
+    let home = root.join("home");
+    let cargo_bin = cargo_home.join("bin");
+    let inherited = std::env::join_paths([&system_bin]).unwrap();
+    let augmented = effective_path(
+        Some(&inherited),
+        Some(cargo_home.as_os_str()),
+        Some(home.as_os_str()),
+    )
+    .unwrap();
+
+    assert_eq!(
+        std::env::split_paths(&augmented).collect::<Vec<_>>(),
+        [system_bin, cargo_bin],
+    );
+    assert_eq!(
+        effective_path(Some(&augmented), Some(cargo_home.as_os_str()), None),
+        Some(augmented),
+    );
+}
+
+#[test]
+fn effective_path_uses_home_when_cargo_home_is_unusable() {
+    let home = absolute_test_root();
+    let cargo_bin = home.join(".cargo").join("bin");
+    for inherited in [None, Some(OsStr::new(""))] {
+        let path = effective_path(
+            inherited,
+            Some(OsStr::new("relative-cargo")),
+            Some(home.as_os_str()),
+        )
+        .unwrap();
+
+        let mut dirs = std::env::split_paths(&path);
+        assert_eq!(dirs.next().as_deref(), Some(cargo_bin.as_path()));
+        assert_eq!(dirs.next(), None);
+    }
+}
+
+#[test]
+fn effective_path_ignores_relative_homes() {
+    assert_eq!(
+        effective_path(
+            None,
+            Some(OsStr::new("relative-cargo")),
+            Some(OsStr::new("relative-home")),
+        ),
+        None,
+    );
+}
+
 #[test]
 fn local_path_coverage_selects_only_nonmember_path_packages() {
     let metadata = json!({
