@@ -511,7 +511,21 @@ fn worktrees_over_stdio() {
     call(6, "cargo_toolchain", json!({"directory":a}));
     assert!(receive()["result"]["structuredContent"]["rustc"].is_string());
     call(7, "cargo_capabilities", json!({}));
-    assert!(receive()["result"]["structuredContent"]["optional_on_path"].is_object());
+    let capabilities = receive();
+    let result = &capabilities["result"]["structuredContent"];
+    assert!(result["optional_on_path"].is_object());
+    let identity = &result["runtimeIdentity"];
+    assert_eq!(identity["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        identity["revision"].as_str(),
+        option_env!("CARGO_MCP_REVISION")
+    );
+    assert_eq!(
+        identity["skillsFingerprint"],
+        env!("CARGO_MCP_SKILLS_FINGERPRINT")
+    );
+    assert_eq!(identity["skillsFingerprint"].as_str().unwrap().len(), 64);
+    assert_eq!(identity["capabilitiesVersion"], 1);
     let outside = other.path().canonicalize().unwrap();
     project(&outside, "outside", "");
     call(8, "cargo_jobs", json!({}));

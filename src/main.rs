@@ -100,7 +100,13 @@ impl Server {
         reply(Ok(json!({
             "operations": ["capabilities", "agent_plan", "agent_apply", "toolchain", "metadata", "workspace", "check", "build", "clean", "run", "fmt", "fmt_check", "clippy", "test", "nextest", "bench", "coverage", "crap", "verify", "add", "remove", "update", "tree", "outdated", "audit", "deny", "logs", "jobs", "status", "cancel"],
             "optional_on_path": optional,
-            "allowed_env": project::ALLOWED_ENV
+            "allowed_env": project::ALLOWED_ENV,
+            "runtimeIdentity": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "revision": option_env!("CARGO_MCP_REVISION"),
+                "skillsFingerprint": env!("CARGO_MCP_SKILLS_FINGERPRINT"),
+                "capabilitiesVersion": 1
+            }
         })))
     }
 

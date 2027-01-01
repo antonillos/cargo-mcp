@@ -3,6 +3,8 @@
 </p>
 <h1 align="center">cargo-mcp</h1>
 
+`cargo_capabilities` includes `runtimeIdentity`: package version, build-time Git revision (null outside the exact checkout), SHA-256 fingerprint of the shipped skill, and capabilities version 1.
+
 **Run Cargo checks from your AI coding agent and keep build logs out of the conversation until you need them.**
 
 cargo-mcp is a local [Model Context Protocol](https://modelcontextprotocol.io/) server that connects agents such as Codex and OpenCode to Cargo over stdio.
